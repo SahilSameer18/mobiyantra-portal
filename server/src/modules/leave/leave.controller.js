@@ -1,4 +1,9 @@
-import { createLeaveRequest, getLeaveBalance } from "./leave.service.js";
+import {
+  createLeaveRequest,
+  getLeaveBalance,
+  getMyLeaveRequests,
+  getMyLeaveRequest,
+} from "./leave.service.js";
 
 export const getMyLeaveBalance = async (req, res) => {
   // Use the authenticated account, never an employee ID supplied by the client.
@@ -11,10 +16,39 @@ export const getMyLeaveBalance = async (req, res) => {
 };
 
 export const applyLeave = async (req, res) => {
-  const leave = await createLeaveRequest({ employeeId: req.user.id, input: req.body });
+  const leave = await createLeaveRequest({
+    employeeId: req.user.id,
+    input: req.body,
+  });
   res.status(201).json({
     success: true,
     message: "Leave request submitted",
+    data: leave,
+  });
+};
+
+export const getMyRequests = async (req, res) => {
+  const result = await getMyLeaveRequests({
+    employeeId: req.user.id,
+    query: req.query,
+  });
+  res.json({
+    success: true,
+    message: "Leave requests retrieved",
+    data: result.items,
+    counts: result.counts,
+    pagination: result.pagination,
+  });
+};
+
+export const getMyRequestDetails = async (req, res) => {
+  const leave = await getMyLeaveRequest({
+    employeeId: req.user.id,
+    requestId: req.params.id,
+  });
+  res.json({
+    success: true,
+    message: "Leave request retrieved",
     data: leave,
   });
 };

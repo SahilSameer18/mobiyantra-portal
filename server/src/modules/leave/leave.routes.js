@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { AppError } from "../../utils/AppError.js";
-import { applyLeave, getMyLeaveBalance } from "./leave.controller.js";
+import { applyLeave, getMyLeaveBalance, getMyRequests, getMyRequestDetails } from "./leave.controller.js";
 
 export const leaveRouter = Router();
 
@@ -16,3 +16,6 @@ const requireEmployeeContext = (req, res, next) => {
 
 leaveRouter.get("/balance/me", requireEmployeeContext, getMyLeaveBalance);
 leaveRouter.post("/requests", requireEmployeeContext, applyLeave);
+// Keep the static /me route before the dynamic request ID route.
+leaveRouter.get("/requests/me", requireEmployeeContext, getMyRequests);
+leaveRouter.get("/requests/:id", requireEmployeeContext, getMyRequestDetails);
