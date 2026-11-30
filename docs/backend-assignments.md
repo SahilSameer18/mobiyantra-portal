@@ -1,9 +1,9 @@
 # HRMS backend — complete module assignments
 
 Prepared: 26 November 2026
-Updated: 27 November 2026 — latest ownership split and `employees` module name
+Updated: 30 November 2026 — final responsibility split confirmed by the project owner
 
-This is the full backend assignment for each developer, not a list of first tasks. It does not start feature implementation. Authentication is assigned to Teammate A; the lead is not its implementation owner. Feature coding begins after handoff against these contracts.
+This is the full backend assignment for each developer, not a list of first tasks. Authentication, Employees, Organizations, and Attendance belong to A. The lead owns Leave and its display/report consumers. The Leave core APIs are implemented; completion of a local module is separate from production integration.
 
 Read this with [Shared backend contracts](backend-contracts.md) and the previously prepared feature scope/flows (not present in the current `docs` folder). Contracts define field names and shared interfaces; the scope document defines product behavior. This document assigns implementation work. It does not record management approval.
 
@@ -21,9 +21,9 @@ Read this with [Shared backend contracts](backend-contracts.md) and the previous
 
 | Owner | Complete modules |
 |---|---|
-| Lead | Leave, Reports, Organizations, Notifications (last), shared backend setup |
-| Teammate A (stronger teammate) | Auth, Attendance, Dashboard, Calendar |
-| Teammate B | Employees, Assets, Holidays, Payslips |
+| Lead | Leave, Calendar, Dashboard, Reports, Notifications (last); shared backend setup, helpers, file-storage integration, app integration |
+| Teammate A | Auth, Employees, Organizations, Attendance; shared Employee model and authentication/permission middleware |
+| Teammate B | Assets, Holidays, Payslips; asset assignment/repair/return, holiday management, authorized payslip uploads/downloads |
 
 Each owner implements employee and Admin operations within the assigned modules, including validation, services, persistence where needed, relevant checks, and module API notes. Admin is not a separate duplicate backend.
 
@@ -31,79 +31,100 @@ Each owner implements employee and Admin operations within the assigned modules,
 
 | Owner | Module | Difficulty | Depends on |
 |---|---|---|---|
-| Teammate A | Auth | Hard | Teammate B's Employee model |
-| Teammate B | Employees | Medium | Lead-owned Organizations; A's Auth for protected access |
+| Teammate A | Auth | Hard | A-owned shared Employee model |
+| Teammate A | Employees | Medium | A-owned Organizations and Auth |
 | Teammate B | Assets | Medium–Hard | Employees, Auth, Lead-owned file storage |
 | Lead | Notifications (last) | Hard | Attendance/Leave events, Holidays, user information, scheduled execution |
 | Lead | Shared backend setup | Medium | Configuration, database, middleware, storage setup |
 | Teammate A | Attendance | Hard | Employees, department schedules, Holidays, Auth |
 | Lead | Leave | Hardest | Employees, department schedules, Holidays, Auth; storage for attachments |
-| Teammate A | Calendar | Easy–Medium | Approved Leave; scoped employee information |
-| Teammate A | Dashboard | Easy–Medium | Attendance, Leave, basic user information |
+| Lead | Calendar | Easy–Medium | Approved Leave; scoped employee information |
+| Lead | Dashboard | Easy–Medium | Attendance, Leave, basic user information |
 | Lead | Reports | Medium | Leave requests and balances |
-| Lead | Organizations | Easy | Database; Auth for Admin changes |
+| Teammate A | Organizations | Easy | Database; Auth for Admin changes |
 | Teammate B | Holidays | Easy | Database; Auth for Admin changes |
 | Teammate B | Payslips | Medium | Employees, Auth, Lead-owned file-storage helpers |
 
-The lead owns integration/review in addition to Leave/Reports/Organizations and later Notifications. Teammate A owns security and attendance. Teammate B has a substantial workload: employee management, asset workflows, holidays, and payslips; this is not an easy-only assignment. Notification implementation happens last and does not block core Attendance/Leave development. Shared dependencies remain, but file ownership does not overlap.
+The lead owns Leave and Calendar/Dashboard/Reports, plus shared integration and later Notifications. A owns the full registration/account/login/profile chain and Attendance. B owns Assets, Holidays, and Payslips.
 
-## Lead — leave, reports, organizations, notifications
+Ownership boundaries:
 
-Own `src/modules/leave/`, `reports/`, `organizations/`, and `notifications/`. Also own shared setup, configuration, storage helpers, router registration, shared working-day helper, and integration/review. Implement Notifications last. Teammate A implements Auth and its authentication/permission middleware; the lead coordinates router registration and other shared setup edits.
+- Each module has one owner responsible for its complete employee and Admin workflow, validation, services, models, tests, and API documentation.
+- The lead owns shared date/working-day helpers, storage setup, configuration, and app/router integration.
+- A owns authentication/permission middleware and the shared Employee model.
+- Coordinate changes to another person's implementation with its owner. Consumers use agreed interfaces.
+- Shared dependencies do not change module ownership. Notifications are implemented last.
 
-### Organizations
+## Lead — leave, calendar, dashboard, reports, notifications
 
-Provide shared company/department/designation lookup data and supporting Admin maintenance. Shared schedules are department data; The lead owns the shared working-day helper used by Attendance and Leave.
-
-| Method and path | Access | Inputs | Result |
-|---|---|---|---|
-| `GET /api/organizations/companies` | Public signup lookup | None | Selectable company IDs/names |
-| `GET /api/organizations/departments` | Public signup lookup | None | Selectable department IDs/names |
-| `GET /api/organizations/designations` | Public signup lookup | None | Selectable designation IDs/names |
-| `POST /api/organizations/<collection>` | Admin | `name`; department schedule where applicable | Created lookup record |
-| `PATCH /api/organizations/<collection>/:id` | Admin | Allowed label/active fields; department schedule under settled policy | Updated record |
-
-`<collection>` means one of the three explicit resources above, not arbitrary collection names supplied to database queries. Company creation beyond the four agreed companies requires a scope decision; the generic route proposal does not authorize expansion.
-
-Required behavior: seed the exact four company labels from the contract; retain designation text; IT schedule Monday–Friday, others Monday–Saturday; public lookups reveal no employee records; referenced records are not silently deleted. Confirm Director's department classification before seeding it. Do not add holiday logic here.
-
-Completion checks: exact agreed seed labels; schedule data is correct; inactive records are not offered as new signup choices; existing references still resolve; Admin-only mutations are enforced.
+Own `src/modules/leave/`, `calendar/`, `dashboard/`, `reports/`, and `notifications/`. Own shared backend setup, configuration, date/working-day helpers, file-storage integration, and app/router integration. Implement Notifications last. Coordinate authentication/permission integration with A, who owns that middleware.
 
 ### Leave
 
-Own Paid/Permission requests, balance ledger/calculation, accrual, decisions, cancellation effects, history, and all leave-related source results for display modules.
+Own the complete employee/Admin Leave workflow and authoritative calculations. All eight core endpoints are implemented in the local checkout; attachments and production integration remain pending.
+
+| Method and path | Access | Responsibility |
+|---|---|---|
+| `GET /api/leave/balance/me` | Employee | Current IST paid balance and unlimited/unpaid Permission information |
+| `POST /api/leave/requests` | Employee | Future whole-day Paid/Permission application with required reason |
+| `GET /api/leave/requests/me` | Employee | Own filtered/paginated requests and status counts |
+| `GET /api/leave/requests/:id` | Owner or active Admin | Safe details; minimal employee identity for Admin |
+| `PATCH /api/leave/requests/:id/cancel` | Employee owner | Cancel Pending directly, with no balance restoration |
+| `GET /api/leave/usage/me` | Employee | Twelve-month Approved Paid Leave usage |
+| `GET /api/leave/requests` | Active Admin | Employee request review list |
+| `PATCH /api/leave/requests/:id/decision` | Active Admin | Approve/reject Pending requests; record actor/time and optional remark |
+
+Current rules:
+
+- One paid day on joining, then one on each following month's 1st; indefinite carry-forward and no monthly usage cap.
+- Paid requests must fit current balance; approval rechecks it. Pending does not reserve/deduct balance. Expected future credits cannot fund submission today.
+- Permission is unlimited/unpaid and requires Admin approval. Monday and Friday are allowed for both types.
+- IST (`Asia/Kolkata`), future-only whole-day applications, department working days, Office Closed exclusions, and Pending/Approved overlap protection apply.
+- Reason is required and trimmed; remarks are optional/nullable and trimmed. Both have a 1,000-character maximum after trimming.
+- Admin may decide already-submitted Pending requests after their dates. Current implementation requires an active employee target.
+- Approved leave cannot be cancelled. No cancellation-review or balance-restoration workflow exists.
+- Submission/cancellation/decisions share the target-employee transaction guard. Decisions use conditional Pending updates; paid usage is counted from Approved records once.
+- Safe responses exclude internal `__v` metadata. Supporting attachment upload/retrieval remains deferred.
+
+The calculation-based entitlement needs no monthly-credit job. Existing employee APIs and Admin APIs have isolated tests; real Auth/calendar source integration, router mounting, and live database/concurrency checks remain pending. Last full backend suite: 148 passing tests.
+
+The lead will define/reuse consumer interfaces while building Calendar/Dashboard/Reports. Proposed `getLeaveSummary`, `listEmployeeLeaveRequests`, and `listCalendarLeave` interfaces in the shared contract are not implemented exports. Do not import them until delivered or duplicate the balance calculation.
+
+Detailed current rules and API documentation are maintained in local `my/leave/leave-rules.md` and `my/leave/leave-api-plan.md`. That folder is Git-ignored; this shared section records the baseline needed for team handoff.
+
+### Calendar
+
+Provide data for month navigation, selected-day details, On Leave Today, upcoming leave, and permitted availability summaries. Visual cell layout/overflow behavior belongs to the frontend; backend must not omit records because a calendar cell is small.
 
 | Method and path | Access | Inputs | Result |
 |---|---|---|---|
-| `POST /api/leave/requests` | Employee | `type`, `startDate`, `endDate`, `reason`, optional attachment | Validated pending request |
-| `GET /api/leave/requests/me` | Employee | Date range, `status`, `type`, search, allowed sort, pagination | Own requests with matching totals |
-| `GET /api/leave/requests/:id` | Owner or authorized Admin | Request ID | Permitted request details/attachment metadata |
-| `GET /api/leave/requests` | Admin | Employee/status/date filters, pagination | Review list |
-| `PATCH /api/leave/requests/:id/decision` | Admin | `decision: approved/rejected`, remarks per settled policy | Decision and consistent balance effects |
-| `POST /api/leave/requests/:id/cancellation` | Owner | Reason/fields after cancellation policy is settled | Cancellation review request; not immediate balance restoration |
-| `PATCH /api/leave/requests/:id/cancellation/decision` | Admin | Decision per settled cancellation policy | Cancellation outcome and applicable restoration |
-| `GET /api/leave/balance/me` | Employee | `asOfDate` if supported | Authoritative paid balance and Permission information |
-| `GET /api/leave/usage/me` | Employee | `year` | Accrued/used/remaining totals and monthly breakdown |
-| `GET /api/leave/requests/:id/attachment` | Owner or authorized Admin | Request ID | Authorized supporting file access |
+| `GET /api/calendar` | Employee under visibility policy | `from`, `to` | Authorized leave entries for the inclusive range |
+| `GET /api/calendar/day` | Employee under visibility policy | `date` | Authorized employee names and leave types on that date |
+| `GET /api/calendar/summary` | Employee under visibility policy | `date`, `upcomingTo` | On-leave-today and upcoming lists; defined availability counts only |
 
-Required behavior:
+Dependencies: `listCalendarLeave` from Leave; `listHolidays` only if holiday display is approved; a scoped roster count from A's Employees if team-size/availability is retained. Agree that roster service with A and the lead before implementing counts; do not fetch private employee documents yourself.
 
-- Two types only: paid and permission. Required reason; valid date range; validate optional attachments through the lead's storage interface.
-- Earn one paid day per month, carry forward indefinitely. Do not interpret this accrual rate as an automatically approved monthly use cap.
-- Paid Leave prohibited Mondays/Fridays; Permission allowed then, unlimited and unpaid. Both require Admin decision.
-- Apply department working calendars and Office Closed flags under settled date-counting rules.
-- Keep pending/rejected/cancelled distinct. Repeated approval/cancellation must not double-deduct or double-restore balance. Concurrency must not overspend available paid leave.
-- Store enough balance history to explain credits, usage, and reversals. Do not store a second balance in Dashboard or Reports.
-- Approved leave/cancellation must consistently affect source data, calendar, and summaries. Confirmed notification calls are integrated later when the lead delivers Notifications.
-- Attachments observed: PDF, DOC/DOCX, JPG/JPEG, PNG with a displayed 5 MB limit. Treat this as reference behavior; finalize actual storage/validation limits with the lead.
+Required behavior: approved, noncancelled leave only under the initial contract; respect viewer visibility; no reasons/attachments/contact details; consistent date filtering and unique-person counts. Do not equate on-leave counts with live attendance/presence. Multiple requests must not accidentally count one person twice.
 
-Export the shared functions: `getLeaveBalance`, `getLeaveSummary`, `listEmployeeLeaveRequests`, `listCalendarLeave`. Also supply authoritative monthly accrued/used/remaining data for the Leave Balance page; agree that function's exact shape before its consumer implements it.
+Unresolved: team/company audience, upcoming window, holiday inclusion, summary definition. Develop against fictional visibility fixtures until settled.
 
-Job owned here: monthly accrual, keyed once per employee/eligible month. Determine entitlement from settled join-date/accrual policy rather than guessing.
+Completion checks: correct range/day data, empty dates, month/year boundaries, cancelled leave disappears, unauthorized coworkers stay hidden, and no independent leave-day expansion/calculation. Validate final integration against real source services.
 
-Unresolved: accrual start/proration/opening balance, monthly cap if any, pending reservation, overlaps, partial/past-date leave, weekend/range treatment, Monday/Friday range interpretation, cancellation eligibility/intermediate state, remarks policy. Pending withdrawal/editing is not automatically included.
+### Dashboard
 
-Completion checks: accrual retry safe; carry-forward retained; correct paid/permission treatment; closed-day/date rules consistent; cross-employee access denied; competing approvals handled; cancellation changes balance once after acceptance; all shared functions match agreed shapes and definitions.
+Compose the employee's agreed dashboard data from existing services. Return structured JSON, not chart-specific markup or CSS.
+
+| Method and path | Access | Inputs | Result |
+|---|---|---|---|
+| `GET /api/dashboard` | Employee | Optional explicit summary `from`, `to` | Own safe identity, attendance, balance, request counts, recent requests, and scope dates |
+
+Suggested response sections: `employee`, `attendance`, `leaveBalance`, `requestSummary`, `recentRequests`, `period`. These are composition keys; source objects inside follow the shared service contracts. Defaults for period/recent-item count must be agreed and documented rather than changing per developer.
+
+Dependencies: A's safe employee identity service; `getTodayAttendance` from A's Attendance module; `getLeaveBalance`, `getLeaveSummary`, and `listEmployeeLeaveRequests` from the lead's Leave module. Confirm extra accrued/used/monthly fields through the source service before adding them.
+
+Required behavior: show the accrual rate separately from available carried balance; correct date scopes; meaningful zeros/empty lists; no invented payroll, WFH, half-day, company-wide attendance, or productivity metrics. Do not return fake zero values after a source failure. A refresh must read consistent current results after source decisions.
+
+Completion checks: own data only; source values preserved; balance agrees with Leave; recent requests and counts use declared scopes; source failures handled through shared errors; no new storage/calculation layer.
 
 ### Reports
 
@@ -146,9 +167,9 @@ Teammate A owns Attendance reminder eligibility; the lead owns Leave event input
 
 Completion checks: cross-recipient access denied; paging/order/empty history works; repeat events do not duplicate; working-calendar/timezone rules applied; notification retry does not repeat the underlying leave decision. Settle the 18:30 never-punched-in case, approved-leave exemptions, audience/timing, retention, and scheduler provision before calling jobs complete.
 
-## Teammate A — authentication, attendance, dashboard, calendar
+## Teammate A — auth, employees, organizations, attendance
 
-Own `src/modules/auth/`, `attendance/`, `dashboard/`, and `calendar/`. Auth consumes the single Employee account model owned by Teammate B. Dashboard and Calendar consume the lead's Leave services. Attendance uses department/holiday records and the agreed shared working-day helper. Do not implement a second account model or leave balance.
+Own `src/modules/auth/`, `employees/`, `organizations/`, and `attendance/`, including the shared Employee model and authentication/permission middleware. Registration, account approval, login, profile management, employment references, department schedules, and attendance remain under A. Coordinate shared helper and router changes with the lead; do not create a second account model.
 
 ### Auth
 
@@ -177,6 +198,50 @@ Unresolved before completion: password policy, cookie/JWT lifetime, refresh/revo
 
 Completion checks: duplicate signup handled; pending login denied; active login works; wrong password denied; role escalation denied; expired/invalid authentication rejected; disabled account loses access; logout/recovery follow their settled policies; secrets never enter responses or committed settings.
 
+### Employees
+
+Implement the shared Employee model, safe profile serializers, account approval, employment updates, and permitted employee directory.
+
+| Method and path | Access | Inputs | Result |
+|---|---|---|---|
+| `GET /api/employees/me` | Employee | None | Own profile, permitted employment labels, authorized photo reference |
+| `PATCH /api/employees/me` | Employee | Allowed `fullName`, `phone`, `dateOfBirth`, `gender` | Updated own profile |
+| `PUT /api/employees/me/photo` | Employee | Image file under agreed limits | Saved photo display reference |
+| `GET /api/employees` | Employee; restricted directory | `search`, `department`, `page`, `limit` | Permitted directory fields only |
+| `GET /api/employees/registrations` | Admin | `status`, pagination | Registration review list |
+| `PATCH /api/employees/:id/approval` | Admin | Approval/rejection `decision`; remarks per settled policy | Updated registration status |
+| `PATCH /api/employees/:id/employment` | Admin | Allowed `company`, `department`, `designation`; verified join date if authorized | Updated employment details |
+
+Required behavior:
+
+- Export `getEmployeeContext({ userId })` exactly as the shared contract specifies; this unblocks Attendance and Leave. Own and share the single Employee model with Auth.
+- Allow-list profile changes. Employee profile updates cannot change role, status, email, company, department, designation, or join date.
+- Validate organization references. Preserve designation wording.
+- Directory search must only use/expose permitted fields. Do not automatically expose DOB, contact details, attendance presence, or all-company private records.
+- If directory Working/Offline/On Leave indicators are retained, source them from Teammate A's agreed services; do not invent presence rules in Employees.
+
+Unresolved: directory audience/contact fields/presence definition, join-date verification, account reactivation and rejected-registration handling, historical schedule effects after department changes. Do not add hard deletion or unrestricted employee management endpoints.
+
+Completion checks: own-profile edit works; forbidden fields cannot be changed; approval is Admin-only; directory is filtered/paginated and private fields are absent; employment references are validated; invalid/nonexistent IDs and empty results behave consistently.
+
+### Organizations
+
+Provide shared company/department/designation lookup data and supporting Admin maintenance. Shared schedules are department data; The lead owns the shared working-day helper used by Attendance and Leave.
+
+| Method and path | Access | Inputs | Result |
+|---|---|---|---|
+| `GET /api/organizations/companies` | Public signup lookup | None | Selectable company IDs/names |
+| `GET /api/organizations/departments` | Public signup lookup | None | Selectable department IDs/names |
+| `GET /api/organizations/designations` | Public signup lookup | None | Selectable designation IDs/names |
+| `POST /api/organizations/<collection>` | Admin | `name`; department schedule where applicable | Created lookup record |
+| `PATCH /api/organizations/<collection>/:id` | Admin | Allowed label/active fields; department schedule under settled policy | Updated record |
+
+`<collection>` means one of the three explicit resources above, not arbitrary collection names supplied to database queries. Company creation beyond the four agreed companies requires a scope decision; the generic route proposal does not authorize expansion.
+
+Required behavior: seed the exact four company labels from the contract; retain designation text; IT schedule Monday–Friday, others Monday–Saturday; public lookups reveal no employee records; referenced records are not silently deleted. Confirm Director's department classification before seeding it. Do not add holiday logic here.
+
+Completion checks: exact agreed seed labels; schedule data is correct; inactive records are not offered as new signup choices; existing references still resolve; Admin-only mutations are enforced.
+
 ### Attendance
 
 Own daily sessions, geofence validation, durations, history, voluntary corrections, and automatic closing.
@@ -204,73 +269,13 @@ Required behavior:
 
 Jobs owned here: automatic punch-out; also define attendance reminder eligibility. Do not import/call a nonexistent notification service. When the lead implements Notifications last, coordinate reminder scheduling and alert creation through its agreed service.
 
-Unresolved: office timezone/coordinates/radius/accuracy, exceptional working days, correction age/status/review details, historic schedule changes, rounding/credited-hours policy, weekend/overnight punching. Implement no implicit penalties.
+Unresolved: office coordinates/radius/accuracy, exceptional working days, correction age/status/review details, historic schedule changes, rounding/credited-hours policy, weekend/overnight punching. Implement no implicit penalties.
 
 Completion checks: valid office punch-in; outside-office rejection; invalid coordinates rejected; repeat/concurrent punch blocked; location-free punch-out; no punch-out without an open session; automatic/manual close race handled once; correction ownership and decision rules enforced; dates correct around local midnight.
 
-### Dashboard
+## Teammate B — assets, holidays, payslips
 
-Compose the employee's agreed dashboard data from existing services. Return structured JSON, not chart-specific markup or CSS.
-
-| Method and path | Access | Inputs | Result |
-|---|---|---|---|
-| `GET /api/dashboard` | Employee | Optional explicit summary `from`, `to` | Own safe identity, attendance, balance, request counts, recent requests, and scope dates |
-
-Suggested response sections: `employee`, `attendance`, `leaveBalance`, `requestSummary`, `recentRequests`, `period`. These are composition keys; source objects inside follow the shared service contracts. Defaults for period/recent-item count must be agreed and documented rather than changing per developer.
-
-Dependencies: Teammate B's safe employee identity service; `getTodayAttendance` from your own Attendance module; `getLeaveBalance`, `getLeaveSummary`, and `listEmployeeLeaveRequests` from the lead's Leave module. Confirm extra accrued/used/monthly fields through the source service before adding them.
-
-Required behavior: show the accrual rate separately from available carried balance; correct date scopes; meaningful zeros/empty lists; no invented payroll, WFH, half-day, company-wide attendance, or productivity metrics. Do not return fake zero values after a source failure. A refresh must read consistent current results after source decisions.
-
-Completion checks: own data only; source values preserved; balance agrees with Leave; recent requests and counts use declared scopes; source failures handled through shared errors; no new storage/calculation layer.
-
-### Calendar
-
-Provide data for month navigation, selected-day details, On Leave Today, upcoming leave, and permitted availability summaries. Visual cell layout/overflow behavior belongs to the frontend; backend must not omit records because a calendar cell is small.
-
-| Method and path | Access | Inputs | Result |
-|---|---|---|---|
-| `GET /api/calendar` | Employee under visibility policy | `from`, `to` | Authorized leave entries for the inclusive range |
-| `GET /api/calendar/day` | Employee under visibility policy | `date` | Authorized employee names and leave types on that date |
-| `GET /api/calendar/summary` | Employee under visibility policy | `date`, `upcomingTo` | On-leave-today and upcoming lists; defined availability counts only |
-
-Dependencies: `listCalendarLeave` from Leave; `listHolidays` only if holiday display is approved; a scoped roster count from Teammate B's Employees if team-size/availability is retained. Agree that roster service with B and the lead before implementing counts; do not fetch private employee documents yourself.
-
-Required behavior: approved, noncancelled leave only under the initial contract; respect viewer visibility; no reasons/attachments/contact details; consistent date filtering and unique-person counts. Do not equate on-leave counts with live attendance/presence. Multiple requests must not accidentally count one person twice.
-
-Unresolved: team/company audience, upcoming window, holiday inclusion, summary definition. Develop against fictional visibility fixtures until settled.
-
-Completion checks: correct range/day data, empty dates, month/year boundaries, cancelled leave disappears, unauthorized coworkers stay hidden, and no independent leave-day expansion/calculation. Validate final integration against real source services.
-
-## Teammate B — employees, assets, holidays, payslips
-
-Own `src/modules/employees/`, `assets/`, `holidays/`, and `payslips/`. Own the Employee account model and employee services; coordinate its fields with Teammate A before Auth implementation. Use A's authentication/permission middleware and the lead's shared storage helpers. Assets includes employee and Admin repair/return workflows, not just equipment listing.
-
-### Employees
-
-Implement the shared Employee model, safe profile serializers, account approval, employment updates, and permitted employee directory.
-
-| Method and path | Access | Inputs | Result |
-|---|---|---|---|
-| `GET /api/employees/me` | Employee | None | Own profile, permitted employment labels, authorized photo reference |
-| `PATCH /api/employees/me` | Employee | Allowed `fullName`, `phone`, `dateOfBirth`, `gender` | Updated own profile |
-| `PUT /api/employees/me/photo` | Employee | Image file under agreed limits | Saved photo display reference |
-| `GET /api/employees` | Employee; restricted directory | `search`, `department`, `page`, `limit` | Permitted directory fields only |
-| `GET /api/employees/registrations` | Admin | `status`, pagination | Registration review list |
-| `PATCH /api/employees/:id/approval` | Admin | Approval/rejection `decision`; remarks per settled policy | Updated registration status |
-| `PATCH /api/employees/:id/employment` | Admin | Allowed `company`, `department`, `designation`; verified join date if authorized | Updated employment details |
-
-Required behavior:
-
-- Export `getEmployeeContext({ userId })` exactly as the shared contract specifies; this unblocks Attendance and Leave. Own and share the single Employee model with Auth.
-- Allow-list profile changes. Employee profile updates cannot change role, status, email, company, department, designation, or join date.
-- Validate organization references. Preserve designation wording.
-- Directory search must only use/expose permitted fields. Do not automatically expose DOB, contact details, attendance presence, or all-company private records.
-- If directory Working/Offline/On Leave indicators are retained, source them from Teammate A's agreed services; do not invent presence rules in Employees.
-
-Unresolved: directory audience/contact fields/presence definition, join-date verification, account reactivation and rejected-registration handling, historical schedule effects after department changes. Do not add hard deletion or unrestricted employee management endpoints.
-
-Completion checks: own-profile edit works; forbidden fields cannot be changed; approval is Admin-only; directory is filtered/paginated and private fields are absent; employment references are validated; invalid/nonexistent IDs and empty results behave consistently.
+Own `src/modules/assets/`, `holidays/`, and `payslips/`, including employee and Admin operations, asset assignment, repair/return workflows, holiday management, and authorized payslip uploads/downloads. Consume A's employee/authentication interfaces and the lead's shared storage integration. The lead reviews where needed.
 
 ### Assets
 
@@ -333,9 +338,9 @@ Own Admin-uploaded PDFs and each employee's authorized document access. This is 
 
 Completion checks: PDF type/content/size validated; employee target exists; cross-employee retrieval denied; list and file permissions agree; missing file handled; private storage metadata/URLs are not exposed; temporary server disk is not the final store. Payslip notifications remain outside confirmed events.
 
-### Starting before shared dependencies are finished
+## Starting before shared dependencies are finished
 
-Use the documented fictional fixtures for unfinished dependencies. Teammate A tests Auth against the agreed Employee model shape and Dashboard/Calendar against Leave service outputs. Teammate B tests using isolated actors and storage metadata until real Auth/storage is ready. The lead tests Leave using the agreed employee/holiday context. No fake identity override or sample fallback is mounted in the real app.
+Use the documented fictional fixtures for unfinished dependencies. A develops Auth/Employees/Organizations together and Attendance against the shared calendar contracts. The lead develops Dashboard/Calendar/Reports against Leave and A-owned sources. Teammate B tests using isolated actors and storage metadata until real Auth/storage is ready. The lead tests Leave using the agreed employee/holiday context. No fake identity override or sample fallback is mounted in the real app.
 
 ## Dependency handoff and integration sequence
 
@@ -343,10 +348,10 @@ Use the exact fictional IDs/results in [the shared contract's handoff dataset](b
 
 | Producer | Supplies | Consumer | How the consumer starts now |
 |---|---|---|---|
-| Teammate B / Employees | `getEmployeeContext` | Attendance, Leave, scheduled eligibility | Fictional employee context with the stated IT working days |
-| Lead / Organizations | Department schedules and lookup IDs/labels | Employees, Attendance, Leave | Agreed organization fixtures; the lead supplies the shared working-day helper |
-| Teammate B / Employees | `getEmployeeDisplay` | Dashboard | Fictional Alex identity result |
-| Teammate B / Employees | `getCalendarRosterCount` under visibility policy | Calendar summary | Fictional two-person count; no production roster exposure |
+| Teammate A / Employees | `getEmployeeContext` | Attendance, Leave, scheduled eligibility | Fictional employee context with the stated IT working days |
+| Teammate A / Organizations | Department schedules and lookup IDs/labels | Employees, Attendance, Leave | Agreed organization fixtures; the lead supplies the shared working-day helper |
+| Teammate A / Employees | `getEmployeeDisplay` | Dashboard | Fictional Alex identity result |
+| Teammate A / Employees | `getCalendarRosterCount` under visibility policy | Calendar summary | Fictional two-person count; no production roster exposure |
 | Teammate A / Auth | `authenticate`, `requireAdmin`, `req.user` shape | All protected controllers | Test-only actor fixture; shared app routes stay unmounted until real auth exists |
 | Lead / Storage | Authorized upload/retrieval helpers | Lead's Leave attachments; Teammate B's Assets/Payslips | Test file metadata only; actual file provider/limits remain a handoff dependency |
 | Teammate A / Attendance | `getTodayAttendance` | Dashboard | Not-punched/open/completed scenarios from the contract |
@@ -357,20 +362,20 @@ Use the exact fictional IDs/results in [the shared contract's handoff dataset](b
 
 ### What each person does while dependencies are unfinished
 
-**Lead:** implements Organizations, Leave, Reports, shared working-day/storage helpers, and app integration; implements Notifications last. Coordinates contracts and shared files. Auth belongs to A, Employees/Assets/Payslips to B.
+**Lead:** implements Leave, Calendar, Dashboard, Reports, shared backend/helpers/storage, and app integration; implements Notifications last. Coordinates contracts and reviews shared files.
 
-**Teammate A:** implements Auth and Attendance, then Dashboard/Calendar against Lead-owned Leave results. Coordinates the Employee model with B and uses the shared working-day helper. Provides attendance event inputs for later notification integration.
+**Teammate A:** implements Auth, Employees, Organizations, and Attendance, including the shared Employee model and authentication/permission middleware. Uses the lead-owned working-day helper and supplies employee/schedule/attendance source interfaces.
 
-**Teammate B:** implements Employees, Assets, Holidays, and Payslips. Supplies the Employee model/context to A and the lead, and holiday records to Attendance/Leave. Uses A-owned Auth and Lead-owned storage; no fake-auth route or public payslip link is introduced.
+**Teammate B:** implements Assets, Holidays, and Payslips. Supplies closure data to Attendance/Leave and uses A-owned employee/Auth interfaces and lead-owned storage helpers; no fake-auth route or public payslip link is introduced.
 
-An example test fixture location during implementation is `dashboard/tests/fixtures.js` in Teammate A's module or `payslips/tests/fixtures.js` in Teammate B's module. This task creates no such files. A test-only Express fixture may set `req.user` to `{ id: '100000000000000000000001', role: 'employee' }`; it must not be reachable through the real app. Permission tests also use Taylor and the fictional Admin actor, not a runtime identity override.
+An example test fixture location during implementation is `dashboard/tests/fixtures.js` in the lead's module or `payslips/tests/fixtures.js` in Teammate B's module. This task creates no such files. A test-only Express fixture may set `req.user` to `{ id: '100000000000000000000001', role: 'employee' }`; it must not be reachable through the real app. Permission tests also use Taylor and the fictional Admin actor, not a runtime identity override.
 
 ### Replacing samples with actual services
 
 1. Producer delivers the named export with its agreed arguments, response shape, filtering/ordering rules, and failure behavior. Consumer checks that against its fixtures.
 2. Consumer replaces the isolated adapter with the real import. Do not call another module through an HTTP request inside this backend.
 3. Run source and consumer checks together with consistent fictional database/test records. Compare request counts, date scopes, and approved calendar entries. Real balance tests need an explained ledger, not just the mock six-day result.
-4. Verify an approval/accepted cancellation updates source data once and all dependent reads agree after refresh. Verify failed source calls return errors instead of samples.
+4. Verify an approval or permitted Pending cancellation updates source data once and all dependent reads agree after refresh. Verify failed source calls return errors instead of samples.
 5. Integrate real authentication and ownership tests when Teammate A delivers Auth. The lead mounts the feature router only with actual access controls. Fixture-only progress is not a finished deployable module.
 
 No teammate needs to wait for all other modules to be finished to develop their own settled parts. However, final authentication, source-service, file-storage, or scheduler integration cannot be claimed complete before the actual dependency exists.
@@ -379,7 +384,7 @@ No teammate needs to wait for all other modules to be finished to develop their 
 
 - Source signatures for optional monthly usage/chart-series data, birthday-recipient selection, and report export columns/format.
 - Calendar/directory audience and any historical roster/schedule behavior.
-- Accrual/opening balances, correction/cancellation details, and reminder exemptions listed in the shared contract.
+- Historical opening balances, attendance correction details, and reminder exemptions listed in the shared contract. Core Leave accrual/cancellation rules are settled above.
 - Actual upload helpers/storage, scheduler provision, and production authentication policy.
 
 These are follow-up decisions for the lead with the relevant owner. Do not independently settle them in an adapter or test fixture. Complete the agreed basic reads and settled workflows first.
@@ -405,9 +410,9 @@ Authentication remains postponed. Source/consumer code may be integrated with te
 
 | Owner | Example branch | Owned folders |
 |---|---|---|
-| Lead | `feat/organizations`, `feat/leave`, `feat/reports`, finally `feat/notifications` | `organizations`, `leave`, `reports`, `notifications` |
-| Teammate A | `feat/auth`, `feat/attendance`, `feat/dashboard`, `feat/calendar` | `auth`, `attendance`, `dashboard`, `calendar` |
-| Teammate B | `feat/employees`, `feat/assets`, `feat/holidays`, `feat/payslips` | `employees`, `assets`, `holidays`, `payslips` |
+| Lead | `feat/leave`, `feat/calendar`, `feat/dashboard`, `feat/reports`, finally `feat/notifications` | `leave`, `calendar`, `dashboard`, `reports`, `notifications` |
+| Teammate A | `feat/auth`, `feat/employees`, `feat/organizations`, `feat/attendance` | `auth`, `employees`, `organizations`, `attendance` |
+| Teammate B | `feat/assets`, `feat/holidays`, `feat/payslips` | `assets`, `holidays`, `payslips` |
 
 These are module-sized branches within each person's complete assignment. Their ownership covers the whole assigned area; using several reviewable branches does not reduce the assignment to isolated first tasks. Do not keep three enormous personal branches apart until the entire backend is finished.
 
@@ -465,7 +470,7 @@ The lead initially owns `server.js`, `app.js`, shared utilities/configuration, e
 
 1. Reviewed foundation and handoff documents reach `main`.
 2. Owners develop their full assigned areas against the contracts. Merge coherent source-service work and fixture-tested consumers as they become ready; real protected routes stay unmounted without authentication.
-3. B supplies the real Employee model/context and holiday services. A integrates Auth with B's model, Attendance with the shared calendar helper, and Dashboard/Calendar with the lead's Leave services. B connects Assets/Payslips to A's Auth and the lead's storage. No shared shapes change silently.
+3. A supplies the shared Employee model/context, Auth/permissions, organization records, and Attendance services. B supplies Holiday services and connects Assets/Payslips to A-owned employee/Auth interfaces and lead-owned storage. The lead integrates Calendar/Dashboard/Reports with these sources and Leave. No shared shapes change silently.
 4. Verify producer/consumer flows together, then mount real protected routers through the lead's shared app changes.
 5. Test identity/ownership, approval/cancellation effects, dates, failures, and duplicate operations. Files/jobs wait for their actual configured providers.
 6. Lead implements Notifications last, then coordinates event calls/reminder scheduling with Teammate A and holiday events with Teammate B. Verify alerts separately; no historical notification replay is implied.

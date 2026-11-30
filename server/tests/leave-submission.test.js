@@ -91,6 +91,7 @@ function setup(t, options = {}) {
     assert.equal(options.session, session);
     state.created.push(...records);
     const leave = new Leave(records[0]);
+    leave.__v = 7;
     await leave.validate();
     return [leave];
   });
@@ -109,6 +110,12 @@ test("input validation rejects privilege fields, unsupported types, missing reas
   assert.equal(parseLeaveRequest(input).reason, "Personal commitment");
 });
 
+test("reason accepts 1000 trimmed characters and rejects 1001", () => {
+  assert.equal(parseLeaveRequest({ ...input, reason: `  ${"a".repeat(1000)}  ` }).reason.length, 1000);
+  assert.throws(() => parseLeaveRequest({ ...input, reason: "a".repeat(1001) }),
+    (error) => error.statusCode === 400 && error.errors.some(({ field }) => field === "reason"));
+});
+
 test("submission counts Monday/Friday, excludes closures, and creates pending without deductions", async (t) => {
   const state = setup(t, { holidays: [{ date: dateAt(2) }] });
   const leave = await createLeaveRequest({ employeeId, input });
@@ -119,6 +126,11 @@ test("submission counts Monday/Friday, excludes closures, and creates pending wi
   assert.equal(state.created.length, 1);
   assert.equal(state.lockWrites, 1);
   assert.equal(leave.decidedBy, null);
+  assert.equal(Object.hasOwn(leave, "__v"), false);
+  assert.deepEqual(Object.keys(leave).sort(), [
+    "_id", "employeeId", "type", "startDate", "endDate", "reason", "days", "status",
+    "decidedBy", "decidedAt", "remark", "createdAt", "updatedAt",
+  ].sort());
 });
 
 test("non-IT Saturday counts and Permission Leave does not read paid balance", async (t) => {
@@ -192,6 +204,7 @@ test("POST route creates own pending request and rejects bad input or missing id
   assert.equal(body.data.employeeId, employeeId);
   assert.equal(body.data.status, "pending");
   assert.equal(body.data.days, 5);
+  assert.equal(Object.hasOwn(body.data, "__v"), false);
 
   const forged = await post({ ...input, employeeId: "100000000000000000000002" });
   assert.equal(forged.status, 400);

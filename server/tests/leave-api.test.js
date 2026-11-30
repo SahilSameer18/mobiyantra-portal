@@ -128,9 +128,10 @@ test("request details allow only the current owner, with invalid/missing/other I
   const other = await fetch(`${url}/${requestId}?employeeId=${ownerId}`);
   assert.equal(other.status, 404);
   assert.deepEqual(await other.json(), missingBody);
-  actor = { id: ownerId, role: "admin" };
+  actor = { id: otherId, role: "admin" };
   const admin = await fetch(`${url}/${requestId}`);
-  assert.equal(admin.status, 403);
+  // The database still identifies this account as an employee, not an Admin.
+  assert.equal(admin.status, 404);
   await admin.arrayBuffer();
   actor = undefined;
   const anonymous = await fetch(`${url}/${requestId}`);

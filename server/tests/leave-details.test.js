@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Employee } from "../src/modules/employees/employee.model.js";
 import { Leave } from "../src/modules/leave/leave.model.js";
-import { getMyLeaveRequest } from "../src/modules/leave/leave.service.js";
+import { getLeaveRequest } from "../src/modules/leave/leave.service.js";
 
 const employeeId = "100000000000000000000001";
 const requestId = "500000000000000000000001";
@@ -28,7 +28,7 @@ test("request details use an owner-scoped query and return only safe fields", as
     } };
   });
 
-  const result = await getMyLeaveRequest({ employeeId, requestId });
+  const result = await getLeaveRequest({ actorId: employeeId, requestId });
   assert.equal(result._id, requestId);
   assert.equal(result.status, "pending");
   assert.equal(result.remark, null);
@@ -44,27 +44,27 @@ test("missing and other employees' requests return the same not-found error", as
     assert.equal(filter.employeeId, employeeId);
     return { select: () => ({ lean: async () => null }) };
   });
-  await assert.rejects(getMyLeaveRequest({ employeeId, requestId }),
+  await assert.rejects(getLeaveRequest({ actorId: employeeId, requestId }),
     (error) => error.statusCode === 404 && error.message === "Leave request not found");
 });
 
 test("invalid account/request IDs fail before database queries", async (t) => {
   const query = t.mock.method(Employee, "findById", () => { throw new Error("Must not query"); });
-  await assert.rejects(getMyLeaveRequest({ employeeId: "invalid", requestId }), (error) => error.statusCode === 400);
-  await assert.rejects(getMyLeaveRequest({ employeeId, requestId: "invalid" }), (error) => error.statusCode === 400);
+  await assert.rejects(getLeaveRequest({ actorId: "invalid", requestId }), (error) => error.statusCode === 400);
+  await assert.rejects(getLeaveRequest({ actorId: employeeId, requestId: "invalid" }), (error) => error.statusCode === 400);
   assert.equal(query.mock.callCount(), 0);
 });
 
-test("missing, inactive, and Admin accounts cannot read employee-only details", async (t) => {
+test("missing, inactive, and unsupported accounts cannot read details", async (t) => {
   let record;
   t.mock.method(Employee, "findById", () => ({ select: async () => record }));
   const query = t.mock.method(Leave, "findOne", () => { throw new Error("Must not query leave"); });
   for (const [employee, status] of [
     [null, 404], [{ role: "employee", status: "pending" }, 403],
-    [{ role: "employee", status: "disabled" }, 403], [{ role: "admin", status: "active" }, 403],
+    [{ role: "employee", status: "disabled" }, 403], [{ role: "admin", status: "disabled" }, 403], [{ role: "manager", status: "active" }, 403],
   ]) {
     record = employee;
-    await assert.rejects(getMyLeaveRequest({ employeeId, requestId }), (error) => error.statusCode === status);
+    await assert.rejects(getLeaveRequest({ actorId: employeeId, requestId }), (error) => error.statusCode === status);
   }
   assert.equal(query.mock.callCount(), 0);
 });
@@ -73,5 +73,5 @@ test("request detail database errors propagate", async (t) => {
   t.mock.method(Employee, "findById", () => ({ select: async () => activeEmployee }));
   const failure = new Error("Simulated outage");
   t.mock.method(Leave, "findOne", () => ({ select: () => ({ lean: async () => { throw failure; } }) }));
-  await assert.rejects(getMyLeaveRequest({ employeeId, requestId }), (error) => error === failure);
+  await assert.rejects(getLeaveRequest({ actorId: employeeId, requestId }), (error) => error === failure);
 });

@@ -7,7 +7,7 @@ const leaveRequestSchema = z.object({
   type: z.enum(["paid", "permission"]),
   startDate: z.string(),
   endDate: z.string(),
-  reason: z.string().trim().min(1, "Reason is required"),
+  reason: z.string().trim().min(1, "Reason is required").max(1000),
 }).strict();
 
 export const parseLeaveRequest = (input) => {
@@ -62,9 +62,34 @@ export const parseLeaveListQuery = (input = {}) => {
   return result.data;
 };
 
+export const parseAdminLeaveListQuery = (input = {}) => {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new AppError("Invalid leave filters", 400);
+  }
+  const { employeeId, ...query } = input;
+  if (employeeId !== undefined &&
+      (typeof employeeId !== "string" || !/^[a-f\d]{24}$/i.test(employeeId))) {
+    throw new AppError("Invalid employee filter", 400);
+  }
+  return { ...parseLeaveListQuery(query), employeeId };
+};
+
 const leaveUsageSchema = z.object({
   year: z.coerce.number().int().min(1).max(9999).optional(),
 }).strict();
+
+const leaveDecisionSchema = z.object({
+  decision: z.enum(["approved", "rejected"]),
+  remark: z.string().trim().max(1000).nullable().optional(),
+}).strict();
+
+export const parseLeaveDecision = (input) => {
+  const result = leaveDecisionSchema.safeParse(input);
+  if (!result.success) {
+    throw new AppError("Provide an approved or rejected decision and an optional remark", 400);
+  }
+  return { decision: result.data.decision, remark: result.data.remark || null };
+};
 
 export const parseLeaveUsageQuery = (input = {}) => {
   if (Object.values(input ?? {}).some((value) => typeof value !== "string")) {

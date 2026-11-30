@@ -2,9 +2,11 @@ import {
   createLeaveRequest,
   getLeaveBalance,
   getMyLeaveRequests,
-  getMyLeaveRequest,
+  getLeaveRequest,
+  getAdminLeaveRequests,
   cancelMyLeaveRequest,
   getMyMonthlyUsage,
+  decideLeaveRequest,
 } from "./leave.service.js";
 
 export const getMyLeaveBalance = async (req, res) => {
@@ -43,9 +45,9 @@ export const getMyRequests = async (req, res) => {
   });
 };
 
-export const getMyRequestDetails = async (req, res) => {
-  const leave = await getMyLeaveRequest({
-    employeeId: req.user.id,
+export const getRequestDetails = async (req, res) => {
+  const leave = await getLeaveRequest({
+    actorId: req.user.id,
     requestId: req.params.id,
   });
   res.json({
@@ -63,4 +65,24 @@ export const cancelMyRequest = async (req, res) => {
 export const getMonthlyUsage = async (req, res) => {
   const usage = await getMyMonthlyUsage({ employeeId: req.user.id, query: req.query });
   res.json({ success: true, message: "Monthly leave usage retrieved", data: usage });
+};
+
+export const getAdminRequests = async (req, res) => {
+  const result = await getAdminLeaveRequests({ actorId: req.user.id, query: req.query });
+  res.json({
+    success: true,
+    message: "Leave requests retrieved",
+    data: result.items,
+    counts: result.counts,
+    pagination: result.pagination,
+  });
+};
+
+export const decideRequest = async (req, res) => {
+  const leave = await decideLeaveRequest({
+    actorId: req.user.id,
+    requestId: req.params.id,
+    input: req.body,
+  });
+  res.json({ success: true, message: "Leave request decision saved", data: leave });
 };

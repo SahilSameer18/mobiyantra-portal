@@ -4,7 +4,8 @@ import { Leave } from "./leave.model.js";
 import { calculateLeaveBalance, calculateMonthlyUsage } from "./leave.calculations.js";
 import { AppError } from "../../utils/AppError.js";
 import { countWorkingDays } from "../../utils/workingDays.js";
-import { parseLeaveListQuery, parseLeaveRequest, parseLeaveUsageQuery } from "./leave.validation.js";
+import { parseLeaveListQuery, parseLeaveRequest, parseLeaveUsageQuery, parseAdminLeaveListQuery, parseLeaveDecision } from "./leave.validation.js";
+import { isDateOnly } from "../../utils/dates.js";
 
 const getPaidUsedDays = async (employeeId, session) => {
   const query = Leave.find({
@@ -14,7 +15,12 @@ const getPaidUsedDays = async (employeeId, session) => {
   }).select("days");
   if (session) query.session(session);
   const approvedLeaves = await query;
-  return approvedLeaves.reduce((total, leave) => total + leave.days, 0);
+  return approvedLeaves.reduce((total, leave) => {
+    if (!Number.isSafeInteger(leave.days) || leave.days < 1 || !Number.isSafeInteger(total + leave.days)) {
+      throw new AppError("Approved paid-leave day counts need reconciliation", 409);
+    }
+    return total + leave.days;
+  }, 0);
 };
 
 export const getLeaveBalance = async ({ employeeId }) => {
@@ -126,7 +132,22 @@ export const createLeaveRequest = async ({ employeeId, input }) => {
       ],
       { session },
     );
-    return leave;
+    // Return only API fields, excluding Mongoose's internal version metadata.
+    return {
+      _id: leave._id,
+      employeeId: leave.employeeId,
+      type: leave.type,
+      startDate: leave.startDate,
+      endDate: leave.endDate,
+      reason: leave.reason,
+      days: leave.days,
+      status: leave.status,
+      decidedBy: leave.decidedBy,
+      decidedAt: leave.decidedAt,
+      remark: leave.remark,
+      createdAt: leave.createdAt,
+      updatedAt: leave.updatedAt,
+    };
   });
 };
 
@@ -141,8 +162,27 @@ export const getMyLeaveRequests = async ({ employeeId, query = {} }) => {
     throw new AppError("Employee leave access is not allowed", 403);
   }
 
+  return listLeaveRequests(filters, employeeId);
+};
+
+export const getAdminLeaveRequests = async ({ actorId, query = {} }) => {
+  if (!mongoose.isObjectIdOrHexString(actorId)) {
+    throw new AppError("Invalid account ID", 400);
+  }
+  const actor = await Employee.findById(actorId).select("role status");
+  if (!actor) throw new AppError("Account not found", 404);
+  // Recheck the stored account: a stale role in the auth context grants no access.
+  if (actor.status !== "active" || actor.role !== "admin") {
+    throw new AppError("Admin leave access is not allowed", 403);
+  }
+  const filters = parseAdminLeaveListQuery(query);
+  return listLeaveRequests(filters, filters.employeeId, true);
+};
+
+// Both lists use identical filtering/count rules; only Admin receives identity.
+const listLeaveRequests = async (filters, employeeId, includeEmployee = false) => {
   // Aggregation does not cast IDs automatically, unlike normal Mongoose queries.
-  const match = { employeeId: new mongoose.Types.ObjectId(employeeId) };
+  const match = employeeId ? { employeeId: new mongoose.Types.ObjectId(employeeId) } : {};
   if (filters.type) match.type = filters.type;
   if (filters.from || filters.to) {
     match.startDate = {};
@@ -179,6 +219,15 @@ export const getMyLeaveRequests = async ({ employeeId, query = {} }) => {
           ...(filters.status ? [{ $match: { status: filters.status } }] : []),
           { $skip: (filters.page - 1) * filters.limit },
           { $limit: filters.limit },
+          ...(includeEmployee ? [{
+            $lookup: {
+              from: Employee.collection.name,
+              localField: "employeeId",
+              foreignField: "_id",
+              pipeline: [{ $project: { fullName: 1, email: 1 } }],
+              as: "employee",
+            },
+          }] : []),
           {
             $project: {
               _id: 1,
@@ -189,6 +238,10 @@ export const getMyLeaveRequests = async ({ employeeId, query = {} }) => {
               reason: 1,
               status: 1,
               createdAt: 1,
+              ...(includeEmployee ? {
+                employeeId: 1,
+                employee: { $ifNull: [{ $arrayElemAt: ["$employee", 0] }, null] },
+              } : {}),
             },
           },
         ],
@@ -223,28 +276,31 @@ export const getMyLeaveRequests = async ({ employeeId, query = {} }) => {
   };
 };
 
-export const getMyLeaveRequest = async ({ employeeId, requestId }) => {
-  if (!mongoose.isObjectIdOrHexString(employeeId)) {
-    throw new AppError("Invalid employee ID", 400);
+export const getLeaveRequest = async ({ actorId, requestId }) => {
+  if (!mongoose.isObjectIdOrHexString(actorId)) {
+    throw new AppError("Invalid account ID", 400);
   }
   if (!mongoose.isObjectIdOrHexString(requestId)) {
     throw new AppError("Invalid leave request ID", 400);
   }
 
-  const employee = await Employee.findById(employeeId).select("role status");
-  if (!employee) throw new AppError("Employee not found", 404);
-  if (employee.status !== "active" || employee.role !== "employee") {
-    throw new AppError("Employee leave access is not allowed", 403);
+  const actor = await Employee.findById(actorId).select("role status");
+  if (!actor) throw new AppError("Account not found", 404);
+  if (actor.status !== "active" || !["employee", "admin"].includes(actor.role)) {
+    throw new AppError("Leave access is not allowed", 403);
   }
 
-  // Scope the database query to the owner, not just the supplied request ID.
-  const leave = await Leave.findOne({ _id: requestId, employeeId })
-    .select("type startDate endDate days reason status decidedAt remark createdAt updatedAt")
+  const isAdmin = actor.role === "admin";
+  // Only a verified Admin may omit the owner condition.
+  const filter = { _id: requestId, ...(!isAdmin ? { employeeId: actorId } : {}) };
+  const fields = "type startDate endDate days reason status decidedAt remark createdAt updatedAt";
+  const leave = await Leave.findOne(filter)
+    .select(isAdmin ? `${fields} employeeId decidedBy` : fields)
     .lean();
   if (!leave) throw new AppError("Leave request not found", 404);
 
   // Explicit fields keep future internal metadata out of employee responses.
-  return {
+  const result = {
     _id: leave._id,
     type: leave.type,
     startDate: leave.startDate,
@@ -257,6 +313,17 @@ export const getMyLeaveRequest = async ({ employeeId, requestId }) => {
     createdAt: leave.createdAt,
     updatedAt: leave.updatedAt,
   };
+  if (isAdmin) {
+    const employee = await Employee.findById(leave.employeeId).select("fullName email").lean();
+    result.employeeId = leave.employeeId;
+    result.employee = employee ? {
+      _id: employee._id,
+      fullName: employee.fullName,
+      email: employee.email,
+    } : null;
+    result.decidedBy = leave.decidedBy ?? null;
+  }
+  return result;
 };
 
 export const cancelMyLeaveRequest = async ({ employeeId, requestId }) => {
@@ -265,7 +332,7 @@ export const cancelMyLeaveRequest = async ({ employeeId, requestId }) => {
   }
 
   return mongoose.connection.transaction(async (session) => {
-    // Same per-employee guard as submission; future Admin decisions must share it.
+    // Same per-employee guard as submission and Admin decisions.
     const employee = await Employee.findOneAndUpdate(
       { _id: employeeId }, { $inc: { __v: 1 } }, { new: true, session },
     ).select("role status");
@@ -289,6 +356,76 @@ export const cancelMyLeaveRequest = async ({ employeeId, requestId }) => {
 
     // Pending did not deduct balance, so there is nothing to restore.
     return { _id: leave._id, status: leave.status, updatedAt: leave.updatedAt };
+  });
+};
+
+export const decideLeaveRequest = async ({ actorId, requestId, input }) => {
+  if (!mongoose.isObjectIdOrHexString(actorId) || !mongoose.isObjectIdOrHexString(requestId)) {
+    throw new AppError("Invalid account or leave request ID", 400);
+  }
+  const { decision, remark } = parseLeaveDecision(input);
+
+  return mongoose.connection.transaction(async (session) => {
+    const actor = await Employee.findById(actorId).select("role status").session(session);
+    if (!actor) throw new AppError("Account not found", 404);
+    if (actor.role !== "admin" || actor.status !== "active") {
+      throw new AppError("Admin leave access is not allowed", 403);
+    }
+
+    const leave = await Leave.findById(requestId)
+      .select("employeeId type status startDate endDate days").session(session);
+    if (!leave) throw new AppError("Leave request not found", 404);
+    if (leave.status !== "pending") {
+      throw new AppError("Only Pending leave requests can be decided", 409);
+    }
+
+    // Lock the TARGET employee, so approvals, submission, and cancellation conflict/retry.
+    const employee = await Employee.findOneAndUpdate(
+      { _id: leave.employeeId }, { $inc: { __v: 1 } }, { new: true, session },
+    ).select("role status joinDate");
+    if (!employee || employee.role !== "employee" || employee.status !== "active") {
+      throw new AppError("Leave decisions require an active employee account", 409);
+    }
+
+    if (decision === "approved") {
+      if (!["paid", "permission"].includes(leave.type)
+          || !Number.isSafeInteger(leave.days) || leave.days < 1
+          || !isDateOnly(leave.startDate) || !isDateOnly(leave.endDate)
+          || leave.endDate < leave.startDate) {
+        throw new AppError("Leave dates, type, or day count need reconciliation", 409);
+      }
+      // Do not apply future-only submission rules: old Pending requests may be reviewed.
+      const overlap = await Leave.exists({
+        _id: { $ne: requestId }, employeeId: leave.employeeId, status: "approved",
+        startDate: { $lte: leave.endDate }, endDate: { $gte: leave.startDate },
+      }).session(session);
+      if (overlap) throw new AppError("Leave dates overlap an approved request", 409);
+
+      if (leave.type === "paid") {
+        const paidUsedDays = await getPaidUsedDays(leave.employeeId, session);
+        const balance = calculateLeaveBalance({ joinDate: employee.joinDate, paidUsedDays });
+        if (leave.days > balance.paidAvailableDays) {
+          throw new AppError("Insufficient paid-leave balance", 409);
+        }
+      }
+    }
+
+    // One conditional write records the decision. Balance reads count Approved records,
+    // so no second balance counter/deduction is needed.
+    const updated = await Leave.findOneAndUpdate(
+      { _id: requestId, employeeId: leave.employeeId, status: "pending" },
+      { $set: { status: decision, decidedBy: actorId, decidedAt: new Date(), remark } },
+      { new: true, runValidators: true, session },
+    ).select("status decidedBy decidedAt remark updatedAt").lean();
+    if (!updated) throw new AppError("Only Pending leave requests can be decided", 409);
+    return {
+      _id: updated._id,
+      status: updated.status,
+      decidedBy: updated.decidedBy,
+      decidedAt: updated.decidedAt,
+      remark: updated.remark ?? null,
+      updatedAt: updated.updatedAt,
+    };
   });
 };
 
