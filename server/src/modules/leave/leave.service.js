@@ -1,10 +1,10 @@
 import mongoose from "mongoose";
 import { Employee } from "../employees/employee.model.js";
 import { Leave } from "./leave.model.js";
-import { calculateLeaveBalance } from "./leave.calculations.js";
+import { calculateLeaveBalance, calculateMonthlyUsage } from "./leave.calculations.js";
 import { AppError } from "../../utils/AppError.js";
 import { countWorkingDays } from "../../utils/workingDays.js";
-import { parseLeaveListQuery, parseLeaveRequest } from "./leave.validation.js";
+import { parseLeaveListQuery, parseLeaveRequest, parseLeaveUsageQuery } from "./leave.validation.js";
 
 const getPaidUsedDays = async (employeeId, session) => {
   const query = Leave.find({
@@ -257,4 +257,78 @@ export const getMyLeaveRequest = async ({ employeeId, requestId }) => {
     createdAt: leave.createdAt,
     updatedAt: leave.updatedAt,
   };
+};
+
+export const cancelMyLeaveRequest = async ({ employeeId, requestId }) => {
+  if (!mongoose.isObjectIdOrHexString(employeeId) || !mongoose.isObjectIdOrHexString(requestId)) {
+    throw new AppError("Invalid employee or leave request ID", 400);
+  }
+
+  return mongoose.connection.transaction(async (session) => {
+    // Same per-employee guard as submission; future Admin decisions must share it.
+    const employee = await Employee.findOneAndUpdate(
+      { _id: employeeId }, { $inc: { __v: 1 } }, { new: true, session },
+    ).select("role status");
+    if (!employee) throw new AppError("Employee not found", 404);
+    if (employee.status !== "active" || employee.role !== "employee") {
+      throw new AppError("Employee leave access is not allowed", 403);
+    }
+
+    // The condition prevents cancelling Approved requests, even during a race.
+    const leave = await Leave.findOneAndUpdate(
+      { _id: requestId, employeeId, status: "pending" },
+      { $set: { status: "cancelled" } },
+      { new: true, runValidators: true, session },
+    ).select("status updatedAt").lean();
+
+    if (!leave) {
+      const exists = await Leave.exists({ _id: requestId, employeeId }).session(session);
+      if (!exists) throw new AppError("Leave request not found", 404);
+      throw new AppError("Only Pending leave requests can be cancelled", 409);
+    }
+
+    // Pending did not deduct balance, so there is nothing to restore.
+    return { _id: leave._id, status: leave.status, updatedAt: leave.updatedAt };
+  });
+};
+
+export const getMyMonthlyUsage = async ({ employeeId, query = {} }) => {
+  if (!mongoose.isObjectIdOrHexString(employeeId)) {
+    throw new AppError("Invalid employee ID", 400);
+  }
+  const year = parseLeaveUsageQuery(query);
+  const yearText = String(year).padStart(4, "0");
+  const employee = await Employee.findById(employeeId).select("role status department");
+  if (!employee) throw new AppError("Employee not found", 404);
+  if (employee.status !== "active" || employee.role !== "employee") {
+    throw new AppError("Employee leave access is not allowed", 403);
+  }
+
+  const requests = await Leave.find({
+    employeeId, type: "paid", status: "approved",
+    startDate: { $lte: `${yearText}-12-31` },
+    endDate: { $gte: `${yearText}-01-01` },
+  }).select("startDate endDate days");
+
+  const crossMonth = requests.filter((leave) => leave.startDate?.slice(0, 7) !== leave.endDate?.slice(0, 7));
+  let workingDays;
+  let officeClosedDates = [];
+  if (crossMonth.length) {
+    const Department = mongoose.models.Department;
+    const Holiday = mongoose.models.Holiday;
+    if (!Department || !Holiday) {
+      throw new AppError("Calendar setup is required to split cross-month usage", 503);
+    }
+    const department = await Department.findById(employee.department).select("workingDays");
+    if (!department) throw new AppError("Employee department is not configured", 409);
+    workingDays = department.workingDays;
+
+    const from = crossMonth.map((leave) => leave.startDate).sort()[0];
+    const to = crossMonth.map((leave) => leave.endDate).sort().at(-1);
+    const holidays = await Holiday.find({ officeClosed: true, date: { $gte: from, $lte: to } }).select("date");
+    officeClosedDates = holidays.map((holiday) => holiday.date);
+  }
+
+  // Cross-month history needs a calendar consistent with its approved day count.
+  return calculateMonthlyUsage({ year, requests, workingDays, officeClosedDates });
 };

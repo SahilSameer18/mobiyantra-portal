@@ -3,6 +3,8 @@ import {
   getLeaveBalance,
   getMyLeaveRequests,
   getMyLeaveRequest,
+  cancelMyLeaveRequest,
+  getMyMonthlyUsage,
 } from "./leave.service.js";
 
 export const getMyLeaveBalance = async (req, res) => {
@@ -51,4 +53,14 @@ export const getMyRequestDetails = async (req, res) => {
     message: "Leave request retrieved",
     data: leave,
   });
+};
+
+export const cancelMyRequest = async (req, res) => {
+  const leave = await cancelMyLeaveRequest({ employeeId: req.user.id, requestId: req.params.id });
+  res.json({ success: true, message: "Leave request cancelled", data: leave });
+};
+
+export const getMonthlyUsage = async (req, res) => {
+  const usage = await getMyMonthlyUsage({ employeeId: req.user.id, query: req.query });
+  res.json({ success: true, message: "Monthly leave usage retrieved", data: usage });
 };

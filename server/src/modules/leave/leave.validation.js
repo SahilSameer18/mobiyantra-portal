@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { AppError } from "../../utils/AppError.js";
 import { validateLeaveDates } from "./leave.dates.js";
-import { isDateOnly } from "../../utils/dates.js";
+import { getTodayIST, isDateOnly } from "../../utils/dates.js";
 
 const leaveRequestSchema = z.object({
   type: z.enum(["paid", "permission"]),
@@ -60,4 +60,17 @@ export const parseLeaveListQuery = (input = {}) => {
     throw new AppError("Requested page is too large", 400);
   }
   return result.data;
+};
+
+const leaveUsageSchema = z.object({
+  year: z.coerce.number().int().min(1).max(9999).optional(),
+}).strict();
+
+export const parseLeaveUsageQuery = (input = {}) => {
+  if (Object.values(input ?? {}).some((value) => typeof value !== "string")) {
+    throw new AppError("Usage filters must be single text values", 400);
+  }
+  const result = leaveUsageSchema.safeParse(input);
+  if (!result.success) throw new AppError("Enter a valid usage year", 400);
+  return result.data.year ?? Number(getTodayIST().slice(0, 4));
 };

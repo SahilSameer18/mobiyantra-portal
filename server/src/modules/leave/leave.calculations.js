@@ -1,5 +1,6 @@
 import { AppError } from "../../utils/AppError.js";
 import { getTodayIST, isDateOnly } from "../../utils/dates.js";
+import { countWorkingDays } from "../../utils/workingDays.js";
 
 export const getAccruedPaidDays = ({ joinDate, asOfDate = getTodayIST() }) => {
   if (joinDate === null || joinDate === undefined || joinDate === "") {
@@ -45,4 +46,48 @@ export const calculateLeaveBalance = ({
     permissionUnlimited: true,
     permissionPaid: false,
   };
+};
+
+export const calculateMonthlyUsage = ({ year, requests, workingDays, officeClosedDates = [] }) => {
+  if (!Number.isInteger(year) || year < 1 || year > 9999) {
+    throw new AppError("Enter a valid usage year", 400);
+  }
+  const yearText = String(year).padStart(4, "0");
+  const months = Array.from({ length: 12 }, (_, index) => ({ month: index + 1, paidApprovedDays: 0 }));
+
+  // The caller supplies only this employee's Approved Paid Leave records.
+  for (const leave of requests) {
+    if (!isDateOnly(leave.startDate) || !isDateOnly(leave.endDate)
+      || leave.endDate < leave.startDate || !Number.isInteger(leave.days) || leave.days < 1) {
+      throw new AppError("Approved leave dates/day count need reconciliation", 409);
+    }
+    if (leave.endDate < `${yearText}-01-01` || leave.startDate > `${yearText}-12-31`) continue;
+
+    if (leave.startDate.slice(0, 7) === leave.endDate.slice(0, 7)) {
+      // Preserve the approved count instead of recalculating past calendar rules.
+      months[Number(leave.startDate.slice(5, 7)) - 1].paidApprovedDays += leave.days;
+      continue;
+    }
+
+    const calendar = { workingDays, officeClosedDates };
+    const countedDays = countWorkingDays({ startDate: leave.startDate, endDate: leave.endDate, ...calendar });
+    if (countedDays !== leave.days) {
+      throw new AppError("Calendar differs from approved leave; reconcile monthly usage", 409);
+    }
+
+    // Split into at most twelve month intersections, never individual dates.
+    for (const month of months) {
+      const monthStart = `${yearText}-${String(month.month).padStart(2, "0")}-01`;
+      const end = new Date(`${monthStart}T00:00:00.000Z`);
+      end.setUTCMonth(end.getUTCMonth() + 1);
+      end.setUTCDate(0);
+      const monthEnd = end.toISOString().slice(0, 10);
+      const startDate = leave.startDate > monthStart ? leave.startDate : monthStart;
+      const endDate = leave.endDate < monthEnd ? leave.endDate : monthEnd;
+      if (startDate <= endDate) {
+        month.paidApprovedDays += countWorkingDays({ startDate, endDate, ...calendar });
+      }
+    }
+  }
+  return { year, months, totalPaidApprovedDays: months.reduce((total, month) => total + month.paidApprovedDays, 0) };
 };

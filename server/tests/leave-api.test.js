@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import test from "node:test";
 import express from "express";
+import mongoose from "mongoose";
 import { Employee } from "../src/modules/employees/employee.model.js";
 import { Leave } from "../src/modules/leave/leave.model.js";
 import { leaveRouter } from "../src/modules/leave/leave.routes.js";
@@ -133,6 +134,84 @@ test("request details allow only the current owner, with invalid/missing/other I
   await admin.arrayBuffer();
   actor = undefined;
   const anonymous = await fetch(`${url}/${requestId}`);
+  assert.equal(anonymous.status, 401);
+  await anonymous.arrayBuffer();
+});
+
+test("employee cancellation and usage routes enforce ownership, status, and query validation", async (t) => {
+  const ownerId = "100000000000000000000001";
+  const otherId = "100000000000000000000002";
+  const requestId = "500000000000000000000001";
+  let actor = { id: ownerId, role: "employee" };
+  let status = "pending";
+  const session = {};
+  t.mock.method(mongoose.connection, "transaction", async (callback) => callback(session));
+  t.mock.method(Employee, "findOneAndUpdate", (filter, update, options) => {
+    assert.equal(filter._id, actor.id);
+    assert.equal(options.session, session);
+    return { select: async () => ({ role: "employee", status: "active" }) };
+  });
+  t.mock.method(Employee, "findById", (id) => {
+    assert.equal(id, actor.id);
+    return { select: async () => ({ role: "employee", status: "active" }) };
+  });
+  t.mock.method(Leave, "findOneAndUpdate", (filter, update) => ({
+    select: () => ({ lean: async () => {
+      assert.equal(filter.status, "pending");
+      assert.deepEqual(update, { $set: { status: "cancelled" } });
+      if (filter.employeeId !== ownerId || filter._id !== requestId || status !== "pending") return null;
+      status = "cancelled";
+      return { _id: requestId, status, updatedAt: new Date("2026-11-30T06:00:00.000Z") };
+    } }),
+  }));
+  t.mock.method(Leave, "exists", (filter) => ({ session: async () => filter.employeeId === ownerId ? { _id: requestId } : null }));
+  t.mock.method(Leave, "find", (filter) => {
+    assert.equal(filter.employeeId, ownerId);
+    assert.equal(filter.type, "paid");
+    assert.equal(filter.status, "approved");
+    return { select: async () => [{ startDate: "2026-11-23", endDate: "2026-11-24", days: 2 }] };
+  });
+
+  const app = express();
+  app.use((req, res, next) => { req.user = actor; next(); });
+  app.use("/api/leave", leaveRouter);
+  app.use(errorHandler);
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
+  await once(server, "listening");
+  const base = `http://127.0.0.1:${server.address().port}/api/leave`;
+
+  const cancelled = await fetch(`${base}/requests/${requestId}/cancel`, { method: "PATCH" });
+  assert.equal(cancelled.status, 200);
+  assert.equal((await cancelled.json()).data.status, "cancelled");
+  const repeated = await fetch(`${base}/requests/${requestId}/cancel`, { method: "PATCH" });
+  assert.equal(repeated.status, 409);
+  await repeated.arrayBuffer();
+  status = "approved";
+  const approved = await fetch(`${base}/requests/${requestId}/cancel`, { method: "PATCH" });
+  assert.equal(approved.status, 409);
+  await approved.arrayBuffer();
+
+  const usage = await fetch(`${base}/usage/me?year=2026`);
+  assert.equal(usage.status, 200);
+  const data = (await usage.json()).data;
+  assert.equal(data.months.length, 12);
+  assert.equal(data.months[10].paidApprovedDays, 2);
+  assert.equal(data.totalPaidApprovedDays, 2);
+  const invalid = await fetch(`${base}/usage/me?employeeId=${otherId}`);
+  assert.equal(invalid.status, 400);
+  await invalid.arrayBuffer();
+
+  actor = { id: otherId, role: "employee" };
+  const other = await fetch(`${base}/requests/${requestId}/cancel`, { method: "PATCH" });
+  assert.equal(other.status, 404);
+  await other.arrayBuffer();
+  actor = { id: ownerId, role: "admin" };
+  const admin = await fetch(`${base}/usage/me`);
+  assert.equal(admin.status, 403);
+  await admin.arrayBuffer();
+  actor = undefined;
+  const anonymous = await fetch(`${base}/requests/${requestId}/cancel`, { method: "PATCH" });
   assert.equal(anonymous.status, 401);
   await anonymous.arrayBuffer();
 });
