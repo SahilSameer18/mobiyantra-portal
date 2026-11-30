@@ -23,7 +23,7 @@ Use the field names, types, and enum spellings in this document consistently dur
 
 The lead owns `server.js`, `src/app.js`, `src/config/`, shared error middleware, shared `src/utils/`, `.env.example`, and package/lock files initially. Teammates request changes to these files rather than editing them concurrently. Module-specific helpers stay inside their module. Teammate A owns new authentication/permission middleware files; agree their paths before creation. The lead integrates shared setup changes.
 
-Each module has one owner responsible for employee and Admin operations, validation, services, models, tests, and API documentation. Changes to another person's implementation must be coordinated with its owner; consumers use agreed interfaces. Shared dependencies do not change module ownership. Each owner writes both employee and Admin operations for their modules. There is no second Admin database or duplicate set of business services. The full Admin Portal remains deferred; essential protected Admin operations are required.
+Each module has one owner responsible for employee and Admin operations, validation, services, models, tests, and API documentation. Changes to another person's implementation must be coordinated with its owner; consumers use agreed interfaces. Shared dependencies do not change module ownership. There is no second Admin database or duplicate set of business services. The full Admin Portal remains deferred; essential protected Admin operations are required.
 
 ### Notification work happens last
 
@@ -293,8 +293,10 @@ getTodayAttendance({ employeeId })
 // timestamps null when absent; elapsed duration calculated as of server time
 
 // leave/leave.service.js — Lead
-getLeaveBalance({ employeeId, asOfDate })
-// -> { asOfDate, paidAvailableDays, permissionUnlimited: true }
+getLeaveBalance({ employeeId })
+// -> { asOfDate, paidAccruedDays, paidUsedDays, paidAvailableDays,
+//      permissionUnlimited: true, permissionPaid: false }
+// implemented: uses today in IST; the consumer interfaces below remain proposals
 
 getLeaveSummary({ employeeId, from, to })
 // -> { from, to, totalRequests, approved, pending, rejected, cancelled,
@@ -618,7 +620,7 @@ Keep roster/visibility enforcement in the Teammate A-owned Employees source. The
 | Repeated notification event | Same event yields one stored recipient notification. |
 | Source service fails | Normal error response; never substitute fixture values or a fake zero balance. |
 | Invalid/nonexistent ID | Validation/not-found behavior from the contract, not an empty-success response. |
-| Approval or accepted cancellation changes source data | Calendar, summaries, and balance reflect the source after refresh; consumers do not apply deductions/restorations themselves. |
+| Approval or permitted Pending cancellation changes source data | Calendar, summaries, and balance reflect the source after refresh; consumers never apply their own deductions/restorations. Pending cancellation restores nothing; Approved leave cannot be cancelled. |
 
 Fixture-level success means the consumer matches the agreed shape. It is not proof of real authentication, accrual correctness, geofence accuracy, scheduled execution, or resolved company policy.
 

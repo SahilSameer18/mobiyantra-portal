@@ -20,3 +20,5 @@ yarn-error.log*
 Thumbs.db
 
 my/
+track/
+AGENT.md
