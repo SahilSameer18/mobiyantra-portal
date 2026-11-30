@@ -21,7 +21,7 @@ function mockMutations(t) {
     { _id: "600000000000000000000002", name: "Second occasion", date: input.date, category: null, officeClosed: true },
   ];
   t.mock.method(Holiday, "findByIdAndUpdate", (id, update, options) => {
-    assert.equal(options.new, true);
+    assert.equal(options.returnDocument, "after");
     assert.equal(options.runValidators, true);
     assert.deepEqual(Object.keys(update), ["$set"]);
     return { select: (fields) => {

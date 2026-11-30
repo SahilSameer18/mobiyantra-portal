@@ -66,7 +66,7 @@ function setup(t, options = {}) {
     assert.deepEqual(filter, { _id: employeeId });
     assert.deepEqual(update, { $inc: { __v: 1 } });
     assert.equal(queryOptions.session, session);
-    assert.equal(queryOptions.new, true);
+    assert.equal(queryOptions.returnDocument, "after");
     state.lockWrites += 1;
     const employee = Object.hasOwn(options, "employee") ? options.employee : {
       department: departmentId, joinDate: "2020-01-01", status: "active", role: "employee",

@@ -57,7 +57,7 @@ export const updateHoliday = async ({ actorId, holidayId, input }) => {
   const changes = parseHolidayUpdate(input);
   // Patch only supplied fields; an omitted category must not erase the saved value.
   const holiday = await Holiday.findByIdAndUpdate(
-    holidayId, { $set: changes }, { new: true, runValidators: true },
+    holidayId, { $set: changes }, { returnDocument: "after", runValidators: true },
   ).select("name date category officeClosed").lean();
   if (!holiday) throw new AppError("Holiday not found", 404);
   return toHolidayResponse(holiday);

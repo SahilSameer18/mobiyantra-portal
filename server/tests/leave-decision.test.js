@@ -59,7 +59,7 @@ function setup(t, options = {}) {
     assert.deepEqual(filter, { _id: employeeId });
     assert.deepEqual(update, { $inc: { __v: 1 } });
     assert.equal(queryOptions.session, session);
-    assert.equal(queryOptions.new, true);
+    assert.equal(queryOptions.returnDocument, "after");
     state.locks += 1;
     return query(() => state.employee, true);
   });
@@ -91,7 +91,7 @@ function setup(t, options = {}) {
     assert.ok(state.requests.some((row) => row._id === filter._id));
     assert.equal(queryOptions.session, session);
     assert.equal(queryOptions.runValidators, true);
-    assert.equal(queryOptions.new, true);
+    assert.equal(queryOptions.returnDocument, "after");
     return query(async () => {
       const row = state.requests.find((item) => item._id === filter._id);
       if (options.changeBeforeUpdate) row.status = options.changeBeforeUpdate;
