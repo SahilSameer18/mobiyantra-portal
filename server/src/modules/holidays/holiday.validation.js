@@ -4,7 +4,9 @@ import { isDateOnly } from "../../utils/dates.js";
 
 const dateSchema = z.string().refine(isDateOnly, "Enter a valid date (YYYY-MM-DD)");
 const holidaySchema = z.object({
-  name: z.string().trim().min(1, "Holiday name is required").max(200),
+  // Normalize whitespace before checking length and the database uniqueness rule.
+  name: z.string().trim().transform(value => value.replace(/\s+/g, " "))
+    .pipe(z.string().min(1, "Holiday name is required").max(200)),
   date: dateSchema,
   category: z.string().trim().min(1).max(100).nullable().optional(),
   officeClosed: z.boolean(),

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import test from "node:test";
+import test, { beforeEach } from "node:test";
 import express from "express";
 import { Employee } from "../src/modules/employees/employee.model.js";
 import { Holiday } from "../src/modules/holidays/holiday.model.js";
@@ -14,6 +14,171 @@ import { countWorkingDays } from "../src/utils/workingDays.js";
 const actorId = "100000000000000000000001";
 const holidayId = "600000000000000000000001";
 const input = { name: "  Example festival  ", date: "2026-12-25", officeClosed: true };
+
+// Index creation is simulated here; live index enforcement needs an Atlas check.
+beforeEach(t => { t.mock.method(Holiday, "init", async () => Holiday); });
+
+function mockUniqueWrites(t) {
+  const rows = [];
+  const compare = new Intl.Collator('en', { sensitivity: 'accent' });
+  const check = candidate => {
+    if (rows.some(row => row._id !== candidate._id && row.date === candidate.date
+      && compare.compare(row.name, candidate.name) === 0)) {
+      throw Object.assign(new Error('private duplicate index details'), { code: 11000 });
+    }
+  };
+  t.mock.method(Holiday, 'create', async data => {
+    const row = { _id: String(rows.length + 1), ...data };
+    check(row);
+    rows.push(row);
+    return row;
+  });
+  t.mock.method(Holiday, 'findByIdAndUpdate', (id, update) => ({ select: () => ({ lean: async () => {
+    const row = rows.find(row => row._id === id);
+    if (!row) return null;
+    const candidate = { ...row, ...update.$set };
+    check(candidate);
+    Object.assign(row, candidate);
+    return row;
+  } }) }));
+  return rows;
+}
+
+test('create translates duplicate constraints to 409 for case/space variants even with different metadata', async t => {
+  mockAccount(t);
+  const rows = mockUniqueWrites(t);
+  await createHoliday({ actorId, input });
+  for (const name of ['Example festival', '  EXAMPLE FESTIVAL  ', 'example festival', 'Example  festival', 'Example\t\nfestival']) {
+    await assert.rejects(createHoliday({ actorId, input: { ...input, name, category: 'Office', officeClosed: false } }),
+      error => error.statusCode === 409 && !error.message.includes('private'));
+  }
+  await createHoliday({ actorId, input: { ...input, name: 'Different occasion' } });
+  await createHoliday({ actorId, input: { ...input, date: '2026-12-26' } });
+  assert.equal(rows.length, 3);
+});
+
+test('patch rejects name/date collisions, preserves rows on conflict, and allows unchanged own identity', async t => {
+  mockAccount(t);
+  const rows = mockUniqueWrites(t);
+  rows.push({ _id: holidayId, name: 'Example festival', date: input.date, officeClosed: true },
+    { _id: '600000000000000000000002', name: 'Another occasion', date: input.date, officeClosed: false },
+    { _id: '600000000000000000000003', name: 'EXAMPLE FESTIVAL', date: '2026-12-26', officeClosed: true });
+  for (const [id, changes] of [
+    [rows[1]._id, { name: '  EXAMPLE FESTIVAL  ' }],
+    [rows[1]._id, { name: '  EXAMPLE  FESTIVAL  ' }],
+    [rows[1]._id, { name: 'Example\t\nfestival' }],
+    [rows[2]._id, { date: input.date }],
+    [rows[1]._id, { name: 'example festival', date: input.date }],
+  ]) {
+    await assert.rejects(updateHoliday({ actorId, holidayId: id, input: changes }), error => error.statusCode === 409);
+  }
+  assert.equal(rows[1].name, 'Another occasion');
+  assert.equal(rows[2].date, '2026-12-26');
+  const unchanged = await updateHoliday({ actorId, holidayId, input: { name: '  EXAMPLE FESTIVAL  ', officeClosed: false } });
+  assert.equal(unchanged.name, 'EXAMPLE FESTIVAL');
+  assert.equal(unchanged.officeClosed, false);
+});
+
+test('create, patch and model normalize spaces, tabs and newlines consistently', async () => {
+  for (const name of ['  Office  Holiday  ', 'Office\tHoliday', 'Office\n\nHoliday', 'Office\u00a0Holiday']) {
+    assert.equal(parseHolidayInput({ ...input, name }).name, 'Office Holiday');
+    assert.deepEqual(parseHolidayUpdate({ name }), { name: 'Office Holiday' });
+    const document = new Holiday({ ...input, name });
+    await document.validate();
+    assert.equal(document.name, 'Office Holiday');
+  }
+  for (const name of [' \t\n ', 123, null, 'a'.repeat(201)]) {
+    assert.throws(() => parseHolidayInput({ ...input, name }), error => error.statusCode === 400);
+    assert.throws(() => parseHolidayUpdate({ name }), error => error.statusCode === 400);
+  }
+  const boundary = `${'a  '.repeat(100).trim()} b`;
+  assert.equal(parseHolidayInput({ ...input, name: boundary.slice(0, -2) }).name.length, 199);
+  assert.throws(() => parseHolidayUpdate({ name: boundary }), error => error.statusCode === 400);
+  assert.deepEqual(parseHolidayUpdate({ officeClosed: false }), { officeClosed: false });
+});
+
+test('simulated simultaneous duplicate creates return one success and one conflict', async t => {
+  mockAccount(t);
+  const rows = mockUniqueWrites(t);
+  const results = await Promise.allSettled([createHoliday({ actorId, input }), createHoliday({ actorId, input })]);
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+  assert.equal(results.find(result => result.status === 'rejected').reason.statusCode, 409);
+  assert.equal(rows.length, 1);
+});
+
+test('writes wait for index readiness and fail closed when old duplicates prevent index creation', async t => {
+  mockAccount(t);
+  let indexesReady = false;
+  t.mock.method(Holiday, 'init', async () => { await Promise.resolve(); indexesReady = true; });
+  const writes = t.mock.method(Holiday, 'create', async data => {
+    assert.equal(indexesReady, true);
+    return { _id: holidayId, ...data };
+  });
+  const updates = t.mock.method(Holiday, 'findByIdAndUpdate', () => { throw new Error('Must not update'); });
+  await createHoliday({ actorId, input });
+  t.mock.method(Holiday, 'init', async () => { throw Object.assign(new Error('Private keys'), { code: 11000 }); });
+  t.mock.method(Holiday, 'createIndexes', async () => { throw Object.assign(new Error('Private duplicate keys'), { code: 11000 }); });
+  for (const operation of [
+    () => createHoliday({ actorId, input }),
+    () => updateHoliday({ actorId, holidayId, input: { officeClosed: false } }),
+  ]) await assert.rejects(operation(), error => error.statusCode === 503
+    && error.message === 'Holiday changes are temporarily unavailable. Please contact your administrator.');
+  assert.equal(writes.mock.callCount(), 1);
+  assert.equal(updates.mock.callCount(), 0);
+  const failure = new Error('Database unavailable');
+  t.mock.method(Holiday, 'init', async () => { throw failure; });
+  await assert.rejects(createHoliday({ actorId, input }), error => error === failure);
+});
+
+test('holiday writes recover after index cleanup without restarting the server', async t => {
+  mockAccount(t);
+  const duplicate = Object.assign(new Error('Private index details'), { code: 11000 });
+  t.mock.method(Holiday, 'init', async () => { throw duplicate; });
+  let cleaned = false;
+  t.mock.method(Holiday, 'createIndexes', async () => { if (!cleaned) throw duplicate; });
+  const writes = t.mock.method(Holiday, 'create', async data => ({ _id: holidayId, ...data }));
+  mockMutations(t);
+  await assert.rejects(createHoliday({ actorId, input }), error => error.statusCode === 503);
+  assert.equal(writes.mock.callCount(), 0);
+  cleaned = true; // Simulate an operator removing the pre-existing duplicates.
+  assert.equal((await createHoliday({ actorId, input })).name, 'Example festival');
+  assert.equal((await updateHoliday({ actorId, holidayId, input: { officeClosed: false } })).officeClosed, false);
+  const failure = new Error('Index permission denied');
+  t.mock.method(Holiday, 'createIndexes', async () => { throw failure; });
+  await assert.rejects(createHoliday({ actorId, input }), error => error === failure);
+});
+
+test('duplicate POST/PATCH errors return safe HTTP 409 responses', async t => {
+  mockAccount(t);
+  const duplicate = Object.assign(new Error('Private keys and index details'), { code: 11000 });
+  t.mock.method(Holiday, 'create', async () => { throw duplicate; });
+  t.mock.method(Holiday, 'findByIdAndUpdate', () => ({ select: () => ({ lean: async () => { throw duplicate; } }) }));
+  const app = express();
+  app.use(express.json());
+  app.use((req, res, next) => { req.user = { id: actorId, role: 'admin' }; next(); });
+  app.use('/api/holidays', holidayRouter);
+  app.use(errorHandler);
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  await once(server, 'listening');
+  for (const [method, suffix] of [['POST', ''], ['PATCH', `/${holidayId}`]]) {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/holidays${suffix}`, {
+      method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+    });
+    assert.equal(response.status, 409);
+    assert.deepEqual(await response.json(), { success: false, message: 'A holiday with this name already exists on this date' });
+  }
+  t.mock.method(Holiday, 'init', async () => { throw duplicate; });
+  t.mock.method(Holiday, 'createIndexes', async () => { throw duplicate; });
+  for (const [method, suffix] of [['POST', ''], ['PATCH', `/${holidayId}`]]) {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/holidays${suffix}`, {
+      method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+    });
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { success: false,
+      message: 'Holiday changes are temporarily unavailable. Please contact your administrator.' });
+  }
+});
 
 function mockMutations(t) {
   const rows = [
@@ -73,7 +238,10 @@ test("holiday model stores real dates, requires a closure flag, and allows share
   assert.equal(first.category, null);
   assert.equal(first.date, second.date);
   assert.deepEqual(Holiday.schema.indexes().map(([fields, options]) => ({ fields, unique: options.unique ?? false })),
-    [{ fields: { date: 1, _id: 1 }, unique: false }]);
+    [{ fields: { date: 1, _id: 1 }, unique: false },
+      { fields: { date: 1, name: 1 }, unique: true }]);
+  const [, uniqueOptions] = Holiday.schema.indexes().find(([, options]) => options.unique);
+  assert.deepEqual(uniqueOptions.collation, { locale: "en", strength: 2 });
   for (const fields of [{ date: "2026-02-30" }, { date: "2026-12-25T00:00:00Z" },
     { name: " " }, { officeClosed: undefined }, { date: null }]) {
     await assert.rejects(new Holiday({ ...input, ...fields }).validate());
