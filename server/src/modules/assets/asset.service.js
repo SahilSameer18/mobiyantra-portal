@@ -18,6 +18,7 @@ import {
   parseAssetRequestQuery,
   parseAssetRequestDecision,
   parseAssetRequestCancellation,
+  parseAssetRequestCompletion,
 } from "./asset.validation.js";
 import { AppError } from "../../utils/AppError.js";
 
@@ -286,47 +287,58 @@ export const updateAsset = async ({ actorId, assetId, input }) => {
   return toAssetResponse(asset, category, assignments.get(String(asset.currentAssignmentId)));
 };
 
-export const assignAsset = async ({ actorId, assetId, input }) => {
-  await checkAccount(actorId, true);
-  if (!mongoose.isObjectIdOrHexString(assetId)) throw new AppError("Invalid asset ID", 400);
-  const { employeeId } = parseAssignmentInput(input);
+const ensureAssignmentIndexes = async () => {
   try {
     await Promise.all([Asset.init(), AssetAssignment.init()]);
   } catch (error) {
     if (error.code === 11000) throw new AppError("Asset assignment indexes need reconciliation", 503);
     throw error;
   }
+};
+
+// Both direct issue and fulfillment use the caller's transaction, never a nested commit.
+const issueAsset = async ({ actorId, employeeId, assetId, expectedCategoryId, session }) => {
+  // A real employee write serializes issuance with account changes and other guarded work.
+  const employee = await Employee.findOneAndUpdate(
+    { _id: employeeId }, { $inc: { __v: 1 } }, { returnDocument: "after", session },
+  ).select("fullName role status").lean();
+  if (!employee) throw new AppError("Employee not found", 404);
+  if (employee.role !== "employee" || employee.status !== "active") {
+    throw new AppError("Equipment can only be assigned to an active employee", 403);
+  }
+  const assignmentId = new mongoose.Types.ObjectId();
+  // Later issuance/return workflows must use this same conditional asset guard.
+  const filter = { _id: assetId, currentAssignmentId: null };
+  if (expectedCategoryId) filter.categoryId = expectedCategoryId;
+  const asset = await Asset.findOneAndUpdate(
+    filter,
+    { $set: { currentAssignmentId: assignmentId } },
+    { returnDocument: "after", runValidators: true, session },
+  ).select(assetFields).lean();
+  if (!asset) {
+    if (!await Asset.exists({ _id: assetId }).session(session)) throw new AppError("Asset not found", 404);
+    throw new AppError(expectedCategoryId
+      ? "Asset is assigned or does not match the requested category"
+      : "Asset is already assigned", 409);
+  }
+  const [assignment] = await AssetAssignment.create([{
+    _id: assignmentId, assetId: asset._id, employeeId: employee._id,
+    assignedBy: actorId, assignedAt: new Date(),
+  }], { session });
+  const category = await AssetCategory.findById(asset.categoryId).select("name isActive").session(session).lean();
+  return toAssetResponse(asset, category, {
+    _id: assignment._id, assignedAt: assignment.assignedAt, assignedBy: assignment.assignedBy,
+    employee: { _id: employee._id, fullName: employee.fullName },
+  });
+};
+
+export const assignAsset = async ({ actorId, assetId, input }) => {
+  await checkAccount(actorId, true);
+  if (!mongoose.isObjectIdOrHexString(assetId)) throw new AppError("Invalid asset ID", 400);
+  const { employeeId } = parseAssignmentInput(input);
+  await ensureAssignmentIndexes();
   try {
-    return await mongoose.connection.transaction(async session => {
-      // A real employee write serializes issuance with account changes and other guarded work.
-      const employee = await Employee.findOneAndUpdate(
-        { _id: employeeId }, { $inc: { __v: 1 } }, { returnDocument: "after", session },
-      ).select("fullName role status").lean();
-      if (!employee) throw new AppError("Employee not found", 404);
-      if (employee.role !== "employee" || employee.status !== "active") {
-        throw new AppError("Equipment can only be assigned to an active employee", 403);
-      }
-      const assignmentId = new mongoose.Types.ObjectId();
-      // Later issuance/return workflows must use this same conditional asset guard.
-      const asset = await Asset.findOneAndUpdate(
-        { _id: assetId, currentAssignmentId: null },
-        { $set: { currentAssignmentId: assignmentId } },
-        { returnDocument: "after", runValidators: true, session },
-      ).select(assetFields).lean();
-      if (!asset) {
-        if (!await Asset.exists({ _id: assetId }).session(session)) throw new AppError("Asset not found", 404);
-        throw new AppError("Asset is already assigned", 409);
-      }
-      const [assignment] = await AssetAssignment.create([{
-        _id: assignmentId, assetId: asset._id, employeeId: employee._id,
-        assignedBy: actorId, assignedAt: new Date(),
-      }], { session });
-      const category = await AssetCategory.findById(asset.categoryId).select("name isActive").session(session).lean();
-      return toAssetResponse(asset, category, {
-        _id: assignment._id, assignedAt: assignment.assignedAt, assignedBy: assignment.assignedBy,
-        employee: { _id: employee._id, fullName: employee.fullName },
-      });
-    });
+    return await mongoose.connection.transaction(session => issueAsset({ actorId, employeeId, assetId, session }));
   } catch (error) {
     if (error.code === 11000) throw new AppError("Asset already has an open assignment", 409);
     throw error;
@@ -369,7 +381,7 @@ const checkEmployeeAccount = async actorId => {
   if (actor.role !== "employee") throw new AppError("Employee access required", 403);
 };
 
-const requestFields = "employeeId type categoryId description status decidedBy decidedAt remark cancelledAt createdAt updatedAt";
+const requestFields = "employeeId type categoryId description status decidedBy decidedAt remark cancelledAt assetId assignmentId completedBy completedAt createdAt updatedAt";
 const toRequestResponse = (request, category) => ({
   _id: request._id,
   employeeId: request.employeeId,
@@ -382,6 +394,10 @@ const toRequestResponse = (request, category) => ({
   decidedAt: request.decidedAt ?? null,
   remark: request.remark ?? null,
   cancelledAt: request.cancelledAt ?? null,
+  assetId: request.assetId ?? null,
+  assignmentId: request.assignmentId ?? null,
+  completedBy: request.completedBy ?? null,
+  completedAt: request.completedAt ?? null,
   createdAt: request.createdAt,
   updatedAt: request.updatedAt,
 });
@@ -456,8 +472,10 @@ export const listAssetRequests = async ({ actorId, query = {} }) => {
   return listRequests(parseAssetRequestQuery(query, true));
 };
 
-const requestWithCategory = async request => {
-  const category = await AssetCategory.findById(request.categoryId).select("name isActive").lean();
+const requestWithCategory = async (request, session) => {
+  const query = AssetCategory.findById(request.categoryId).select("name isActive");
+  if (session) query.session(session);
+  const category = await query.lean();
   return toRequestResponse(request, category);
 };
 
@@ -494,4 +512,41 @@ export const decideAssetRequest = async ({ actorId, requestId, input }) => {
   }
   // Approval is not issuance: leave inventory and assignments untouched until fulfillment.
   return requestWithCategory(request);
+};
+
+export const completeAssetRequest = async ({ actorId, requestId, input }) => {
+  await checkAccount(actorId, true);
+  if (!mongoose.isObjectIdOrHexString(requestId)) throw new AppError("Invalid request ID", 400);
+  const { assetId } = parseAssetRequestCompletion(input);
+  await ensureAssignmentIndexes();
+  try {
+    await AssetRequest.init();
+  } catch (error) {
+    if (error.code === 11000) throw new AppError("Equipment request indexes need reconciliation", 503);
+    throw error;
+  }
+  try {
+    return await mongoose.connection.transaction(async session => {
+      const request = await AssetRequest.findById(requestId).select(requestFields).session(session).lean();
+      if (!request) throw new AppError("Equipment request not found", 404);
+      if (request.type !== "new" || request.status !== "approved") {
+        throw new AppError("Only Approved new-equipment requests can be completed", 409);
+      }
+      const issued = await issueAsset({
+        actorId, assetId, employeeId: request.employeeId, expectedCategoryId: request.categoryId, session,
+      });
+      // Claiming equipment and closing this request must commit together, even across competing choices.
+      const completed = await AssetRequest.findOneAndUpdate(
+        { _id: requestId, type: "new", status: "approved" },
+        { $set: { status: "completed", assetId: issued._id, assignmentId: issued.currentAssignmentId,
+          completedBy: actorId, completedAt: issued.assignment.assignedAt } },
+        { returnDocument: "after", runValidators: true, session },
+      ).select(requestFields).lean();
+      if (!completed) throw new AppError("Equipment request is no longer Approved", 409);
+      return requestWithCategory(completed, session);
+    });
+  } catch (error) {
+    if (error.code === 11000) throw new AppError("Asset already has an open assignment", 409);
+    throw error;
+  }
 };

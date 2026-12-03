@@ -116,3 +116,8 @@ export const parseAssetRequestQuery = (input = {}, admin = false) => parse(
 );
 export const parseAssetRequestDecision = input => parse(decisionSchema, input, "Invalid equipment request decision");
 export const parseAssetRequestCancellation = (input = {}) => parse(cancellationSchema, input, "Cancellation accepts no fields");
+
+const completionSchema = z.object({
+  assetId: z.string().regex(/^[a-f\d]{24}$/i, "Enter a valid asset ID"),
+}).strict();
+export const parseAssetRequestCompletion = input => parse(completionSchema, input, "Invalid request completion");

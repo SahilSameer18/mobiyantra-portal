@@ -2,7 +2,7 @@ import { Router } from "express";
 import { requireAdmin } from "../../middlewares/authenticate.js";
 import {
   getCategories, addCategory, editCategory, addAsset, getAssets, editAsset, addAssignment, getOwnAssets,
-  addEquipmentRequest, getOwnRequests, getRequests, cancelEquipmentRequest, decideEquipmentRequest,
+  addEquipmentRequest, getOwnRequests, getRequests, cancelEquipmentRequest, decideEquipmentRequest, completeEquipmentRequest,
 } from "./asset.controller.js";
 
 export const assetRouter = Router();
@@ -34,6 +34,9 @@ assetRouter.patch("/requests/:id/cancel", cancelEquipmentRequest);
 
 // PATCH /api/assets/requests/:id/decision: Admin approves or rejects a Pending request.
 assetRouter.patch("/requests/:id/decision", requireAdmin, decideEquipmentRequest);
+
+// PATCH /api/assets/requests/:id/complete: Admin issues matching equipment for an Approved request.
+assetRouter.patch("/requests/:id/complete", requireAdmin, completeEquipmentRequest);
 
 // POST /api/assets: Admin records one physical item with a server-generated tag.
 assetRouter.post("/", requireAdmin, addAsset);

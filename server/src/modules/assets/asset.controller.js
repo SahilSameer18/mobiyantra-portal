@@ -2,7 +2,7 @@ import {
   listAssetCategories, createAssetCategory, updateAssetCategory,
   createAsset, listAssets, updateAsset,
   assignAsset, listOwnAssets,
-  createAssetRequest, listOwnAssetRequests, listAssetRequests, cancelAssetRequest, decideAssetRequest,
+  createAssetRequest, listOwnAssetRequests, listAssetRequests, cancelAssetRequest, decideAssetRequest, completeAssetRequest,
 } from "./asset.service.js";
 
 export const getCategories = async (req, res) => {
@@ -68,4 +68,9 @@ export const cancelEquipmentRequest = async (req, res) => {
 export const decideEquipmentRequest = async (req, res) => {
   const request = await decideAssetRequest({ actorId: req.user.id, requestId: req.params.id, input: req.body });
   res.json({ success: true, message: "Equipment request decided", data: request });
+};
+
+export const completeEquipmentRequest = async (req, res) => {
+  const request = await completeAssetRequest({ actorId: req.user.id, requestId: req.params.id, input: req.body });
+  res.json({ success: true, message: "Equipment request completed", data: request });
 };

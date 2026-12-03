@@ -30,6 +30,10 @@ const requestSchema = new mongoose.Schema(
     decidedAt: { type: Date, default: null },
     remark: { type: String, trim: true, maxlength: 1000, default: null },
     cancelledAt: { type: Date, default: null },
+    assetId: { type: mongoose.Schema.Types.ObjectId, ref: "Asset", default: null },
+    assignmentId: { type: mongoose.Schema.Types.ObjectId, ref: "AssetAssignment", default: null },
+    completedBy: { type: mongoose.Schema.Types.ObjectId, ref: "Employee", default: null },
+    completedAt: { type: Date, default: null },
   },
   { timestamps: true },
 );

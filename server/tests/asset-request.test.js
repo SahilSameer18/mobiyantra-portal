@@ -121,7 +121,10 @@ test("submission uses the guarded employee and server type/state; response exclu
   assert.deepEqual(result.category, category);
   assert.equal(result.decidedBy, null);
   assert.ok(!Object.hasOwn(result, "__v"));
-  assert.ok(!Object.hasOwn(result, "assetId"));
+  assert.equal(result.assetId, null);
+  assert.equal(result.assignmentId, null);
+  assert.equal(result.completedBy, null);
+  assert.equal(result.completedAt, null);
 });
 
 test("submission checks active category and rechecks the stored employee in the transaction", async t => {
