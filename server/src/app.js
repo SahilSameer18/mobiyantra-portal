@@ -10,6 +10,7 @@ import { organizationsRouter } from './modules/organizations/organizations.route
 import { authenticate, noStore, requireTrustedOrigin } from './middlewares/authenticate.js';
 import { leaveRouter } from './modules/leave/leave.routes.js';
 import { holidayRouter } from './modules/holidays/holiday.routes.js';
+import { assetRouter } from './modules/assets/asset.routes.js';
 
 const app = express();
 const apiRouter = express.Router();
@@ -36,6 +37,7 @@ const requireTrustedMutationOrigin = (req, res, next) => {
 // Authenticate before module context/ownership checks; never cache private responses.
 apiRouter.use('/leave', noStore, authenticate, requireTrustedMutationOrigin, leaveRouter);
 apiRouter.use('/holidays', noStore, authenticate, requireTrustedMutationOrigin, holidayRouter);
+apiRouter.use('/assets', noStore, authenticate, requireTrustedMutationOrigin, assetRouter);
 
 // A simple endpoint to check that the server is responding.
 apiRouter.get('/health', (req, res) => {

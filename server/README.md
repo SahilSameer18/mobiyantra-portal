@@ -131,7 +131,9 @@ Import feature routers in `src/app.js` and mount them on `apiRouter`. The router
 
 ## Current stage
 
-Implemented: health check, automatic organization lookup initialization, public signup, Admin registration approval, active-account login, current session lookup, refresh, logout, password recovery, eight Leave APIs, and four Holiday APIs.
+Implemented: health check, automatic organization lookup initialization, public signup, Admin registration approval, active-account login, current session lookup, refresh, logout, password recovery, eight Leave APIs, four Holiday APIs, and three Assets category APIs.
+
+Assets Phase 1: `GET /api/assets/categories` lists active categories for Employees/Admins with `page`/`limit` pagination; Admin may request `includeInactive=true`. `POST /api/assets/categories` accepts `{ name }`; `PATCH /api/assets/categories/:id` accepts name and/or Boolean `isActive`. Writes are Admin-only. Names are normalized, limited to 100 characters and unique ignoring capitalization, including inactive categories. Category deactivation preserves the record; there is no DELETE. The router uses the same real Auth, origin and no-cache protection as Leave/Holidays. Inventory, assignment and equipment requests remain unimplemented.
 
 Leave and Holidays are mounted at `/api/leave` and `/api/holidays`. Both use the real `authenticate` middleware before module permission/ownership checks, and responses use `Cache-Control: no-store`. POST/PATCH/DELETE requests use the same trusted-origin check as Auth. Non-browser clients such as Postman can omit Origin and browser fetch-metadata headers.
 
