@@ -58,7 +58,7 @@ Development verification, 3 December 2026: configuration tests, the folder-scope
 
 `createSingleFileUpload(purpose, { allowedFields: [] })` from `src/middlewares/upload.js` returns route-scoped middleware. Mount it **after** real authentication, module permission/ownership checks and the trusted mutation Origin check. It is not mounted on any production route yet. One multipart file field named `file` is required; text fields are rejected unless explicitly allowlisted. Modules still validate the allowed fields' business values with their own schemas.
 
-The result is `req.uploadedFile = { buffer, mimeType, sizeBytes }`, validated from actual bytes. Use `validateFile({ buffer, purpose }, { signal })` from `src/utils/fileValidation.js` for internal revalidation when the storage upload helper is built. Header/filename validation is an early filter, not sufficient by itself.
+The result is `req.uploadedFile = { buffer, mimeType, sizeBytes }`, validated from actual bytes. `validateFile({ buffer, purpose }, { signal })` from `src/utils/fileValidation.js` also provides internal revalidation for the private-upload helper. Header/filename validation is an early filter, not sufficient by itself.
 
 | Purpose | Accepted content | Maximum bytes |
 |---|---|---|
@@ -72,6 +72,22 @@ Technical guards: two active uploads per process (held until response completion
 The user approved `multer` for bounded multipart reception, `sharp` for image decoding, and `pdf-lib` for PDF structural parsing. Parsing runs in a worker with a 64 MB old-generation JavaScript heap budget; this is not a total native-memory cap. Files are not rewritten, sanitized or malware-scanned. These checks detect invalid content supported by the decoders; they do not establish that every PDF stream/action is safe or render every page. Do not describe accepted files as malware-free.
 
 Automated verification covers the middleware through a test-only Express route with simulated identities, actual multipart parsing and real local decoders. It does not verify profile/Payslip routes, real cookie integration for those unbuilt routes, or a deployed upload flow. No provider/database calls are made by this layer.
+
+### Private upload helper (Phase 4)
+
+`uploadPrivateFile({ buffer, purpose }, { signal } = {})` from `src/utils/fileStorage.js` is implemented. After module authorization, pass only the file Buffer and a server-selected `profilePhoto` or `payslip` purpose. The helper reuses content/size validation and streams to Cloudinary using a fresh UUID, purpose/environment folder, authenticated delivery and `overwrite: false`. No new package, route, model or database write is involved.
+
+The result is exactly `{ storageKey, mimeType, sizeBytes }`, returned only after the provider confirms the expected ID, resource/delivery type, byte count and applicable format. `storageKey` is an internal `cld:v1:<environment>:<purpose>:<uuid>` reference. Save it in the owning module's private metadata, never expose it or the provider response as employee-facing JSON. A successful upload alone does not mean the module record has been saved.
+
+Provider failures/inconsistent results return safe 502 errors, provider deadlines 504, absent configuration 503, and input/size errors retain their validation status. Each upload has a 15-second deadline and dedicated HTTPS agent; cancellation/timeout destroys its local stream/connections. It makes no automatic retry or deletion. Even after cancellation/timeout an object might already exist remotely, so a sanitized operation correlation is logged for later investigation. Database save/old-file cleanup belongs to Phase 6 integration.
+
+Explicit helper verification (creates and retains three tiny fictional PNG/PDF/JPEG objects; no MongoDB connection):
+
+```powershell
+node server/scripts/verify-storage.js --upload-test-files --use-upload-helper
+```
+
+The helper generates fresh IDs; `--run-id` cannot be combined with this mode. Development acceptance on 3 December 2026 passed actual helper uploads, metadata checks, exact signed read bytes/MIME, unsigned original/public-path denial and unsigned image-transform denial. Provider error/timeout/cancellation paths were tested with simulated responses, not deliberately failed live uploads. Protected-read and delete helpers, application file routes and module ownership integration remain later phases.
 
 ## Run
 

@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { getStorageClient, storageFolder } from '../src/config/storage.js';
+import { uploadPrivateFile } from '../src/utils/fileStorage.js';
+import sharp from 'sharp';
 
-// Explicit opt-in: this probe creates two fictional files, never deletes files,
+// Explicit opt-in: two fictional files, or three with --use-upload-helper.
+// The probe never deletes files,
 // never connects to MongoDB, and never prints credentials or signed URLs.
 if (!process.argv.includes('--upload-test-files')) {
   console.error('Pass --upload-test-files to create a fictional PNG and PDF in Cloudinary.');
@@ -10,6 +13,11 @@ if (!process.argv.includes('--upload-test-files')) {
 }
 
 const requestedRun = process.argv.find((argument) => argument.startsWith('--run-id='))?.slice(9);
+const useHelper = process.argv.includes('--use-upload-helper');
+if (useHelper && requestedRun) {
+  console.error('Helper verification generates fresh IDs; --run-id is only for the original setup probe.');
+  process.exit(1);
+}
 if (requestedRun && !/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/.test(requestedRun)) {
   console.error('Invalid proof run ID.');
   process.exit(1);
@@ -58,29 +66,44 @@ async function read(url, expectedBytes) {
   return { status: response.status, mimeType: response.headers.get('content-type')?.split(';')[0], bytes: Buffer.concat(chunks) };
 }
 
-const report = { runId, folder: storageFolder, files: [], passed: false };
+const report = { runId, mode: useHelper ? 'upload-helper' : 'provider-setup', folder: storageFolder, files: [], passed: false };
 let step = 'configuration';
 try {
   const client = getStorageClient();
-  for (const file of [
+  const files = [
     { purpose: 'profilePhoto', resourceType: 'image', format: 'png', mimeType: 'image/png', bytes: png },
     { purpose: 'payslip', resourceType: 'raw', format: 'pdf', mimeType: 'application/pdf', bytes: fictionalPdf() },
-  ]) {
+  ];
+  if (useHelper) files.push({
+    purpose: 'profilePhoto', resourceType: 'image', format: 'jpg', mimeType: 'image/jpeg',
+    bytes: await sharp({ create: { width: 2, height: 2, channels: 3, background: '#336699' } }).jpeg().toBuffer(),
+  });
+  for (const file of files) {
     step = `${file.purpose}:upload`;
-    const publicId = `${storageFolder}/${file.purpose}/proof-${runId}${file.resourceType === 'raw' ? '.pdf' : ''}`;
-    const uploaded = await client.uploader.upload(`data:${file.mimeType};base64,${file.bytes.toString('base64')}`, {
-      resource_type: file.resourceType,
-      type: 'authenticated',
-      public_id: publicId,
-      asset_folder: `${storageFolder}/${file.purpose}`,
-      overwrite: false,
-      timeout: 15000,
-    });
-    const evidence = { purpose: file.purpose, publicId: uploaded.public_id, resourceType: uploaded.resource_type, deliveryType: uploaded.type };
+    let publicId;
+    let evidence;
+    if (useHelper) {
+      const metadata = await uploadPrivateFile({ buffer: file.bytes, purpose: file.purpose });
+      const parts = metadata.storageKey.split(':');
+      assert.equal(parts.length, 5);
+      assert.equal(parts.slice(0, 2).join(':'), 'cld:v1');
+      assert.equal(parts[3], file.purpose);
+      assert.equal(metadata.mimeType, file.mimeType);
+      assert.equal(metadata.sizeBytes, file.bytes.length);
+      publicId = `${storageFolder}/${file.purpose}/${parts[4]}${file.resourceType === 'raw' ? '.pdf' : ''}`;
+      evidence = { purpose: file.purpose, publicId, resourceType: file.resourceType, deliveryType: 'authenticated', metadataVerified: true };
+    } else {
+      publicId = `${storageFolder}/${file.purpose}/proof-${runId}${file.resourceType === 'raw' ? '.pdf' : ''}`;
+      const uploaded = await client.uploader.upload(`data:${file.mimeType};base64,${file.bytes.toString('base64')}`, {
+        resource_type: file.resourceType, type: 'authenticated', public_id: publicId,
+        asset_folder: `${storageFolder}/${file.purpose}`, overwrite: false, timeout: 15000,
+      });
+      evidence = { purpose: file.purpose, publicId: uploaded.public_id, resourceType: uploaded.resource_type, deliveryType: uploaded.type };
+      assert.equal(uploaded.public_id, publicId);
+      assert.equal(uploaded.type, 'authenticated');
+      assert.equal(uploaded.resource_type, file.resourceType);
+    }
     report.files.push(evidence);
-    assert.equal(uploaded.public_id, publicId);
-    assert.equal(uploaded.type, 'authenticated');
-    assert.equal(uploaded.resource_type, file.resourceType);
     step = `${file.purpose}:protected-read`;
     const signed = client.utils.private_download_url(publicId, file.format, {
       resource_type: file.resourceType, type: 'authenticated',
