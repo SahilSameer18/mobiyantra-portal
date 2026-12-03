@@ -131,9 +131,15 @@ Import feature routers in `src/app.js` and mount them on `apiRouter`. The router
 
 ## Current stage
 
-Implemented: health check, automatic organization lookup initialization, public signup, Admin registration approval, active-account login, current session lookup, refresh, logout, and password recovery APIs.
+Implemented: health check, automatic organization lookup initialization, public signup, Admin registration approval, active-account login, current session lookup, refresh, logout, password recovery, eight Leave APIs, and four Holiday APIs.
 
-Pending: employee profile and directory, Admin organization maintenance, attendance and corrections, holidays, leave and balance accounting, dashboard, calendar, reports, assets, payslips, notifications, file storage and scheduled jobs. Leave approval email is part of the future leave workflow.
+Leave and Holidays are mounted at `/api/leave` and `/api/holidays`. Both use the real `authenticate` middleware before module permission/ownership checks, and responses use `Cache-Control: no-store`. POST/PATCH/DELETE requests use the same trusted-origin check as Auth. Non-browser clients such as Postman can omit Origin and browser fetch-metadata headers.
+
+To use them, log in at `POST /api/auth/login` and retain the `hrms_session` cookie on the same host. Employees can read their balance, submit/list/view/cancel their own Pending requests, read usage, and list holidays. Admins can review/decide Leave and create/edit/delete holidays. Admin accounts do not have employee self-service Leave access. Paid Leave needs a verified joining date and reconciled usage history; submission also needs a configured department schedule.
+
+Automated integration tests use the main app, login-issued cookies and real JWT/session validation with simulated database calls. Real-account Postman/Atlas checks and MongoDB concurrency still need verification after this integration.
+
+Pending: employee profile and directory, Admin organization maintenance, attendance and corrections, shared Leave consumer exports, dashboard, calendar, reports, assets, payslips, notifications, file storage and scheduled jobs. Leave attachments remain deferred.
 
 Shared interfaces and assignments are documented in `../docs/backend-contracts.md` and `../docs/backend-assignments.md`. The current root `.gitignore` does not exclude `docs/`; include intended handoff documents in a reviewed commit before teammates clone.
 

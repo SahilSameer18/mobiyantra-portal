@@ -1,3 +1,4 @@
+import { withTestActor } from "./helpers/auth.js";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import test from "node:test";
@@ -209,7 +210,7 @@ test("Admin list/details HTTP routes enforce roles, stored account state, and re
   let actor = { id: adminId, role: "admin" };
   const app = express();
   // Test-only identity fixture. The production app still requires real Auth.
-  app.use((req, res, next) => { req.user = actor; next(); });
+  app.use(withTestActor(() => actor));
   app.use("/api/leave", leaveRouter);
   app.use(errorHandler);
   const server = app.listen(0, "127.0.0.1");
@@ -251,9 +252,13 @@ test("Admin list/details HTTP routes enforce roles, stored account state, and re
   assert.equal(employeeList.status, 403);
   await employeeList.arrayBuffer();
   actor = { id: adminId, role: "manager" };
+  const unsupportedAccount = t.mock.method(Employee, "findById", () => ({
+    select: async () => ({ role: "manager", status: "active" }),
+  }));
   const unsupported = await fetch(`${base}/requests/${requestId}`);
   assert.equal(unsupported.status, 403);
   await unsupported.arrayBuffer();
+  unsupportedAccount.mock.restore();
   actor = undefined;
   for (const path of ["/requests", `/requests/${requestId}`]) {
     const response = await fetch(base + path);

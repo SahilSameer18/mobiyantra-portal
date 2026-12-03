@@ -1,37 +1,39 @@
 import { Router } from "express";
 import { AppError } from "../../utils/AppError.js";
+import { requireAdmin } from "../../middlewares/authenticate.js";
 import { applyLeave, getMyLeaveBalance, getMyRequests, getRequestDetails, cancelMyRequest, getMonthlyUsage, getAdminRequests, decideRequest } from "./leave.controller.js";
 
 export const leaveRouter = Router();
 
-// A's real authentication must run BEFORE this router is mounted.
-// This checks the expected context; it does not verify a JWT itself.
+// app.js authenticates before this router; these checks enforce module roles.
 const requireEmployeeContext = (req, res, next) => {
-  if (!req.user?.id) return next(new AppError("Authentication required", 401));
   if (req.user.role !== "employee") {
     return next(new AppError("Employee leave access is not allowed", 403));
   }
   next();
 };
 
-const requireAdminContext = (req, res, next) => {
-  if (!req.user?.id) return next(new AppError("Authentication required", 401));
-  if (req.user.role !== "admin") return next(new AppError("Admin leave access is not allowed", 403));
-  next();
-};
-
-const requireRequestContext = (req, res, next) => {
-  if (!req.user?.id) return next(new AppError("Authentication required", 401));
-  if (!["employee", "admin"].includes(req.user.role)) return next(new AppError("Leave access is not allowed", 403));
-  next();
-};
-
+// GET /api/leave/balance/me: employees read their own paid balance.
 leaveRouter.get("/balance/me", requireEmployeeContext, getMyLeaveBalance);
+
+// POST /api/leave/requests: employees submit their own Pending request.
 leaveRouter.post("/requests", requireEmployeeContext, applyLeave);
+
 // Keep the static /me route before the dynamic request ID route.
+// GET /api/leave/requests/me: employees list only their own requests.
 leaveRouter.get("/requests/me", requireEmployeeContext, getMyRequests);
-leaveRouter.get("/requests", requireAdminContext, getAdminRequests);
-leaveRouter.get("/requests/:id", requireRequestContext, getRequestDetails);
-leaveRouter.patch("/requests/:id/decision", requireAdminContext, decideRequest);
+
+// GET /api/leave/requests: Admins review employee requests.
+leaveRouter.get("/requests", requireAdmin, getAdminRequests);
+
+// GET /api/leave/requests/:id: the owner or an Admin reads request details.
+leaveRouter.get("/requests/:id", getRequestDetails);
+
+// PATCH /api/leave/requests/:id/decision: Admins approve or reject Pending requests.
+leaveRouter.patch("/requests/:id/decision", requireAdmin, decideRequest);
+
+// PATCH /api/leave/requests/:id/cancel: employees cancel their own Pending requests.
 leaveRouter.patch("/requests/:id/cancel", requireEmployeeContext, cancelMyRequest);
+
+// GET /api/leave/usage/me: employees read their own monthly paid usage.
 leaveRouter.get("/usage/me", requireEmployeeContext, getMonthlyUsage);

@@ -101,7 +101,7 @@ Current rules:
 - Submission/cancellation/decisions share the target-employee transaction guard. Decisions use conditional Pending updates; paid usage is counted from Approved records once.
 - Safe responses exclude internal `__v` metadata. Supporting attachment upload/retrieval remains deferred.
 
-The calculation-based entitlement needs no monthly-credit job. Existing employee APIs and Admin APIs have isolated tests; real Auth/calendar source integration, router mounting, and live database/concurrency checks remain pending. Last full backend suite: 148 passing tests.
+The calculation-based entitlement needs no monthly-credit job. As of 3 December 2026, Leave and Holidays are mounted behind real Auth with registered calendar models, private-response cache prevention and trusted-origin checks for mutations. The full backend suite passes 191 tests, including eleven main-app cookie/JWT integration tests with simulated database calls. Live-account database/concurrency verification remains pending.
 
 The lead will define/reuse consumer interfaces while building Calendar/Dashboard/Reports. Proposed `getLeaveSummary`, `listEmployeeLeaveRequests`, and `listCalendarLeave` interfaces in the shared contract are not implemented exports. Do not import them until delivered or duplicate the balance calculation.
 

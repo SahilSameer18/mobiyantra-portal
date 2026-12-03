@@ -1,3 +1,4 @@
+import { withTestActor } from "./helpers/auth.js";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import test from "node:test";
@@ -359,7 +360,7 @@ test("Admin decision HTTP route returns safe metadata and validates access/body/
   let actor = { id: adminId, role: "admin" };
   const app = express();
   app.use(express.json());
-  app.use((req, res, next) => { req.user = actor; next(); });
+  app.use(withTestActor(() => actor));
   app.use("/api/leave", leaveRouter);
   app.use(errorHandler);
   const server = app.listen(0, "127.0.0.1");
