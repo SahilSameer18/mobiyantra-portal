@@ -217,10 +217,14 @@ export async function uploadPrivateFile(input, options = {}) {
       if (error) {
         // Only our generated correlation and safe category are logged. A failed
         // request may still have stored an object; never automatically retry it.
-        console.warn('Private file upload failed', {
-          environment: env.NODE_ENV, purpose, operationId,
-          category: error.statusCode === 504 ? 'timeout' : error.statusCode === 400 ? 'cancelled' : 'provider',
-        });
+        try {
+          console.warn('Private file upload failed', {
+            environment: env.NODE_ENV, purpose, operationId,
+            category: error.statusCode === 504 ? 'timeout' : error.statusCode === 400 ? 'cancelled' : 'provider',
+          });
+        } catch {
+          // A diagnostics failure must not leave the upload promise unsettled.
+        }
         reject(error);
       } else {
         resolve({

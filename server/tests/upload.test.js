@@ -100,7 +100,7 @@ test('rejects missing bytes, spoofed headers, renamed files and unsupported purp
     { buffer: png, originalName: 'photo.exe' }, { buffer: png, originalName: 'photo\0.png' },
     { buffer: png, mimeType: 'application/octet-stream' }, { buffer: pdf },
   ]) await assert.rejects(validateFile({ purpose: 'profilePhoto', ...input }), (error) => error.statusCode === 400);
-  for (const purpose of ['repair', '__proto__', 'constructor']) {
+  for (const purpose of ['repair', '__proto__', 'constructor', ['profilePhoto'], { toString: () => 'payslip' }]) {
     await assert.rejects(validateFile({ buffer: png, purpose }), (error) => error.statusCode === 500);
   }
 });

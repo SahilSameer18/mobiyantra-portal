@@ -14,7 +14,7 @@ const policies = {
 };
 
 export function getFilePolicy(purpose) {
-  if (!Object.hasOwn(policies, purpose))
+  if (typeof purpose !== "string" || !Object.hasOwn(policies, purpose))
     throw new AppError("Unsupported file upload purpose", 500);
   return policies[purpose];
 }

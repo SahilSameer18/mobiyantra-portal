@@ -79,7 +79,7 @@ Automated verification covers the middleware through a test-only Express route w
 
 The result is exactly `{ storageKey, mimeType, sizeBytes }`, returned only after the provider confirms the expected ID, resource/delivery type, byte count and applicable format. `storageKey` is an internal `cld:v1:<environment>:<purpose>:<uuid>` reference. Save it in the owning module's private metadata, never expose it or the provider response as employee-facing JSON. A successful upload alone does not mean the module record has been saved.
 
-Provider failures/inconsistent results return safe 502 errors, provider deadlines 504, absent configuration 503, and input/size errors retain their validation status. Each upload has a 15-second deadline and dedicated HTTPS agent; cancellation/timeout destroys its local stream/connections. It makes no automatic retry or deletion. Even after cancellation/timeout an object might already exist remotely, so a sanitized operation correlation is logged for later investigation. Database save/old-file cleanup belongs to Phase 6 integration.
+Provider failures/inconsistent results return safe 502 errors, provider deadlines 504, absent configuration 503, and input/size errors retain their validation status. Each upload has a 15-second deadline and dedicated HTTPS agent; cancellation/timeout destroys its local stream/connections. It makes no automatic retry or deletion. Even after cancellation/timeout an object might already exist remotely, so a sanitized operation correlation is logged on a best-effort basis for later investigation. Database save/old-file cleanup belongs to Phase 6 integration.
 
 Explicit helper verification (creates and retains three tiny fictional PNG/PDF/JPEG objects; no MongoDB connection):
 
@@ -163,6 +163,76 @@ Manual retry must first establish that the associated uncertain write has a term
 Reliable retention of cleanup work is a **module rollout dependency**. No persistent cleanup queue/scheduler was added here; process logs alone are not crash-safe. Agree a retained record/retry mechanism before operational use. Payslip publication/replacement/deletion/retention policies remain undecided; this helper does not authorize deleting published HR documents. A still owns actual Employee/profile mutations.
 
 Phase 6 deletion/failure and replacement/removal tests use simulated provider/database operations. **No live object was deleted**, including the earlier provider proof files. Actual Cloudinary deletion acceptance requires explicit approval for a named disposable object; real module writes, races, rollback and cleanup durability remain integration work.
+
+### Profile-picture handoff for A (Phase 7)
+
+**Handoff prepared; not sent or acknowledged. Profile-picture endpoints are not implemented in this checkout.** A owns the Employee routes/services, real account/ownership checks and conditional reference writes. The lead owns the shared middleware, storage helpers and later Payslips. Everyone active and signed in may view profile pictures across companies; this grants no access to unrelated private documents or another account's mutations.
+
+| Shared interface | What A uses it for |
+|---|---|
+| `createSingleFileUpload('profilePhoto')` | One multipart field named `file`; JPG/JPEG/PNG, up to 2,097,152 bytes; no text fields by default |
+| `uploadPrivateFile({ buffer, purpose }, { signal })` | Upload a fresh protected object and return private metadata; never save the Employee itself |
+| `openPrivateFile(metadata, { signal })` | Read an already-authorized stored photo as a bounded stream; use the controller recipe above |
+| `deletePrivateFile(metadata, { signal })` | Delete an exact confirmed-unused object after module eligibility/retention checks |
+| `validateFile({ buffer, purpose }, { signal })` | Internal validation when needed; uploadPrivateFile already revalidates actual bytes |
+
+Imports from an A-owned file under `server/src/modules/employees/`:
+
+```js
+import { createSingleFileUpload } from '../../middlewares/upload.js';
+import { uploadPrivateFile, openPrivateFile, deletePrivateFile } from '../../utils/fileStorage.js';
+```
+
+Required route order: real authentication -> module role/own-profile authorization -> trusted mutation Origin check -> upload middleware -> controller/service. Keep no-store responses, the existing error handler and actual stored account checks. Do not add another login implementation or fake actor headers.
+
+Upload mapping inside an already-authorized controller (fragment, **not a completed endpoint**):
+
+```js
+const abort = new AbortController();
+res.once('close', () => abort.abort());
+const candidate = await uploadPrivateFile({
+  buffer: req.uploadedFile.buffer,
+  purpose: 'profilePhoto', // Server choice; never read it from the upload form.
+}, { signal: abort.signal });
+// A must now perform the conditional Employee update and follow Phase 6's
+// confirmed/unknown-save cleanup rules. Upload success alone is not profile success.
+```
+
+Do not pass the whole req.uploadedFile object: it contains MIME/size fields that the upload helper deliberately does not accept as input. Take the Buffer reference before the middleware releases request-owned references at response completion. Passing the Buffer into the awaited call is sufficient; no extra byte copy is required.
+
+Select `+profilePhoto` only in an authorized Employee operation, then explicitly map its metadata:
+
+```js
+const metadata = employee.profilePhoto ? {
+  storageKey: employee.profilePhoto.storageKey,
+  mimeType: employee.profilePhoto.mimeType,
+  sizeBytes: employee.profilePhoto.sizeBytes,
+} : null;
+```
+
+Do not pass subdocument `_id`/Mongoose bookkeeping to the reader/deleter. Keep profilePhoto private in normal employee serialization. Return only the agreed backend photo URL field or null; field/path suggestions below require A's confirmation. A missing photo does not trigger a storage call. Decide whether the actual file route returns 404 for no photo; list/detail responses can keep a null URL. Do not create a public provider URL fallback.
+
+| Suggested API only — not working endpoints | Proposed use |
+|---|---|
+| `PUT /api/employees/me/photo` | Initial upload or replace the caller's own picture |
+| `DELETE /api/employees/me/photo` | Remove the caller's own picture reference, then eligible cleanup |
+| `GET /api/employees/:id/photo` | Signed-in viewing through the authorized backend reader |
+
+Before implementing these, A confirms the route names, URL response field, missing/repeated-removal behavior and permitted own-account operations. Reference writes must match the exact expected prior reference (including null) and current account eligibility. Never overwrite another competing update or delete a still-current/uncertain candidate. A cleanup failure after a confirmed save remains an internal recovery item, not a false profile-save failure. Do not expose the test recipe's cleanupPending/cleanupRecorded details to employees.
+
+The consuming module must provide a reliable retained cleanup/retry mechanism before rollout. The shared layer supplies deletion plus a tested recipe, not a durable queue or a working Employee service. Primary/authoritative outcome checks and actual MongoDB conflict/timeout behavior still need module integration verification. Payslip publication/replacement/deletion/retention rules remain separate.
+
+Check real login cookies and browser photo delivery using the actual frontend/API hostnames. Current Auth cookies use SameSite=Lax with `/api` path; a backend image URL alone does not establish successful credential delivery for unrelated hosting sites. Coordinate any Auth/cookie changes with A instead of silently changing middleware or exposing files publicly. No frontend or deployment changes are performed by this handoff.
+
+Once A implements its routes, cover real login/disabled/logout behavior, own-photo mutations, other-person mutation denial, signed-in cross-company viewing, exact limits, safe JSON/headers, failure/competing-update behavior and missing pictures. Document actual endpoints with 3–4 simple lines each in A's relevant guide/overview; keep suggested APIs above labelled unimplemented until then. Never import fixture identity/conditional-store helpers from tests into runtime code.
+
+### Final shared-storage review (Phase 8)
+
+The shared config, bounded upload validation, private upload/read/delete helpers and test-only integration recipes are implemented. This is the foundation for consuming modules; no profile/Payslip production endpoints are mounted here.
+
+Actual provider evidence: Phase 4 verified protected PNG/JPEG/PDF uploads/readback; Phase 5 verified the new reader against the same existing objects, including exact bytes/MIME and unsigned denial. Deletion/timeout/cancellation and conditional-reference recipes have simulated coverage. No live Cloudinary deletion, real Employee/Payslip reference integration or crash-safe cleanup has been verified. The earlier fictional files remain untouched by final review. The final full backend run passed 337 tests (0 failed/skipped). Review also hardened upload diagnostics failures so the original promise rejects, and rejected non-string upload purposes; both have regression coverage.
+
+Outstanding before operational module rollout: A's agreement/implementation; actual Auth/database/competing-write tests; reliable retained cleanup/recovery; approved Payslip rules; production folder permissions/key setup, browser credential delivery, proxy settings and deployment support/resource budgets for installed parsers. A development-folder grant does not establish production access. Do not equate a prepared handoff or passing helper tests with deployed readiness.
 
 ## Run
 
@@ -275,7 +345,7 @@ To use them, log in at `POST /api/auth/login` and retain the `hrms_session` cook
 
 Automated integration tests use the main app, login-issued cookies and real JWT/session validation with simulated database calls. Real-account Postman/Atlas checks and MongoDB concurrency still need verification after this integration.
 
-Pending: employee profile and directory, Admin organization maintenance, attendance and corrections, shared Leave consumer exports, dashboard, calendar, reports, payslips, notifications, file storage and scheduled jobs. Leave attachments and asset photos remain deferred.
+Pending: employee profile and directory, Admin organization maintenance, attendance and corrections, shared Leave consumer exports, dashboard, calendar, reports, payslips, notifications, file-storage module integration, reliable cleanup retention and scheduled jobs. Leave attachments and asset photos remain deferred.
 
 ## Assets API
 

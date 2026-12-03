@@ -136,6 +136,15 @@ test('incomplete or inconsistent provider results cannot produce a stored refere
   assert.equal(calls.length, 9);
 });
 
+test('upload diagnostics failure does not hide or hang the original provider error', async (t) => {
+  const { calls, warnings } = provider(t, (call) => call.callback({ message: 'private provider details', http_code: 403 }));
+  warnings.mock.mockImplementation(() => { throw new Error('Logger unavailable'); });
+  await assert.rejects(uploadPrivateFile({ buffer: png, purpose: 'profilePhoto' }), (error) => error.statusCode === 502 && error.message === 'File storage upload failed');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].destroy.mock.callCount(), 1);
+  assert.equal(calls[0].stream.destroyed, true);
+});
+
 test('provider timeout errors map to 504 with a single attempt', async (t) => {
   const { calls } = provider(t, (call) => call.callback({ name: 'TimeoutError', http_code: 499, message: 'private provider details' }));
   await assert.rejects(uploadPrivateFile({ buffer: png, purpose: 'profilePhoto' }), (error) => error.statusCode === 504);
