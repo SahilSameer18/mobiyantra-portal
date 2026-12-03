@@ -30,6 +30,11 @@ const assetSchema = new mongoose.Schema(
         message: "Serial number cannot be blank",
       },
     },
+    currentAssignmentId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "AssetAssignment",
+      default: null,
+    },
   },
   { timestamps: true },
 );
@@ -37,5 +42,6 @@ const assetSchema = new mongoose.Schema(
 assetSchema.index({ assetTag: 1 }, { unique: true });
 assetSchema.index({ createdAt: -1, _id: -1 });
 assetSchema.index({ categoryId: 1, createdAt: -1, _id: -1 });
+assetSchema.index({ currentAssignmentId: 1 });
 
 export const Asset = mongoose.model("Asset", assetSchema);

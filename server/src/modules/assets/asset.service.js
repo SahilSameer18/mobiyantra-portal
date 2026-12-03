@@ -3,6 +3,7 @@ import { Employee } from "../employees/employee.model.js";
 import { AssetCategory } from "./asset-category.model.js";
 import { Asset } from "./asset.model.js";
 import { AssetTagCounter } from "./asset-tag-counter.model.js";
+import { AssetAssignment } from "./asset-assignment.model.js";
 import {
   parseCategoryInput,
   parseCategoryUpdate,
@@ -10,6 +11,8 @@ import {
   parseAssetInput,
   parseAssetUpdate,
   parseAssetQuery,
+  parseAssignmentInput,
+  parseOwnAssetQuery,
 } from "./asset.validation.js";
 import { AppError } from "../../utils/AppError.js";
 
@@ -98,8 +101,8 @@ export const updateAssetCategory = async ({ actorId, categoryId, input }) => {
   }
 };
 
-const assetFields = "assetTag name categoryId serialNumber createdAt updatedAt";
-const toAssetResponse = (asset, category) => ({
+const assetFields = "assetTag name categoryId serialNumber currentAssignmentId createdAt updatedAt";
+const toAssetResponse = (asset, category, assignment = null) => ({
   _id: asset._id,
   assetTag: asset.assetTag,
   name: asset.name,
@@ -108,9 +111,38 @@ const toAssetResponse = (asset, category) => ({
     ? { _id: category._id, name: category.name, isActive: category.isActive }
     : null,
   serialNumber: asset.serialNumber ?? null,
+  currentAssignmentId: asset.currentAssignmentId ?? null,
+  assignmentStatus: asset.currentAssignmentId ? "assigned" : "available",
+  assignment,
   createdAt: asset.createdAt,
   updatedAt: asset.updatedAt,
 });
+
+const loadCurrentAssignments = async (assets) => {
+  const assigned = assets.filter(asset => asset.currentAssignmentId);
+  if (!assigned.length) return new Map();
+  const assignments = await AssetAssignment.find({
+    _id: { $in: assigned.map(asset => asset.currentAssignmentId) }, returnedAt: null,
+  }).select("assetId employeeId assignedBy assignedAt").lean();
+  const byId = new Map(assignments.map(assignment => [String(assignment._id), assignment]));
+  for (const asset of assigned) {
+    const assignment = byId.get(String(asset.currentAssignmentId));
+    if (!assignment || String(assignment.assetId) !== String(asset._id)) {
+      throw new AppError("Asset assignment records need reconciliation", 409);
+    }
+  }
+  const employees = await Employee.find({
+    _id: { $in: assignments.map(assignment => assignment.employeeId) },
+  }).select("fullName").lean();
+  const employeesById = new Map(employees.map(employee => [String(employee._id), employee]));
+  return new Map(assignments.map(assignment => {
+    const employee = employeesById.get(String(assignment.employeeId));
+    return [String(assignment._id), {
+      _id: assignment._id, assignedAt: assignment.assignedAt, assignedBy: assignment.assignedBy,
+      employee: { _id: assignment.employeeId, fullName: employee?.fullName ?? null },
+    }];
+  }));
+};
 
 const getActiveCategory = async (categoryId) => {
   const category = await AssetCategory.findById(categoryId)
@@ -176,9 +208,16 @@ export const createAsset = async ({ actorId, input }) => {
 
 export const listAssets = async ({ actorId, query = {} }) => {
   await checkAccount(actorId, true);
-  const { search, categoryId, page, limit } = parseAssetQuery(query);
+  const { search, categoryId, page, limit, assignmentStatus, employeeId } = parseAssetQuery(query);
   const filter = {};
   if (categoryId) filter.categoryId = categoryId;
+  // Equality to null includes older Phase 2 records where the field is absent.
+  if (assignmentStatus === "available") filter.currentAssignmentId = null;
+  if (assignmentStatus === "assigned") filter.currentAssignmentId = { $ne: null };
+  if (employeeId) {
+    const assignments = await AssetAssignment.find({ employeeId, returnedAt: null }).select("_id").lean();
+    filter.currentAssignmentId = { $in: assignments.map(assignment => assignment._id) };
+  }
   if (search) {
     const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     filter.$or = ["name", "assetTag", "serialNumber"].map((field) => ({
@@ -205,9 +244,11 @@ export const listAssets = async ({ actorId, query = {} }) => {
   const categoriesById = new Map(
     categories.map((category) => [String(category._id), category]),
   );
+  const assignments = await loadCurrentAssignments(assets);
   return {
     items: assets.map((asset) =>
-      toAssetResponse(asset, categoriesById.get(String(asset.categoryId))),
+      toAssetResponse(asset, categoriesById.get(String(asset.categoryId)),
+        assignments.get(String(asset.currentAssignmentId))),
     ),
     pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
   };
@@ -236,5 +277,84 @@ export const updateAsset = async ({ actorId, assetId, input }) => {
     category = await AssetCategory.findById(asset.categoryId)
       .select("name isActive")
       .lean();
-  return toAssetResponse(asset, category);
+  const assignments = await loadCurrentAssignments([asset]);
+  return toAssetResponse(asset, category, assignments.get(String(asset.currentAssignmentId)));
+};
+
+export const assignAsset = async ({ actorId, assetId, input }) => {
+  await checkAccount(actorId, true);
+  if (!mongoose.isObjectIdOrHexString(assetId)) throw new AppError("Invalid asset ID", 400);
+  const { employeeId } = parseAssignmentInput(input);
+  try {
+    await Promise.all([Asset.init(), AssetAssignment.init()]);
+  } catch (error) {
+    if (error.code === 11000) throw new AppError("Asset assignment indexes need reconciliation", 503);
+    throw error;
+  }
+  try {
+    return await mongoose.connection.transaction(async session => {
+      // A real employee write serializes issuance with account changes and other guarded work.
+      const employee = await Employee.findOneAndUpdate(
+        { _id: employeeId }, { $inc: { __v: 1 } }, { returnDocument: "after", session },
+      ).select("fullName role status").lean();
+      if (!employee) throw new AppError("Employee not found", 404);
+      if (employee.role !== "employee" || employee.status !== "active") {
+        throw new AppError("Equipment can only be assigned to an active employee", 403);
+      }
+      const assignmentId = new mongoose.Types.ObjectId();
+      // Later issuance/return workflows must use this same conditional asset guard.
+      const asset = await Asset.findOneAndUpdate(
+        { _id: assetId, currentAssignmentId: null },
+        { $set: { currentAssignmentId: assignmentId } },
+        { returnDocument: "after", runValidators: true, session },
+      ).select(assetFields).lean();
+      if (!asset) {
+        if (!await Asset.exists({ _id: assetId }).session(session)) throw new AppError("Asset not found", 404);
+        throw new AppError("Asset is already assigned", 409);
+      }
+      const [assignment] = await AssetAssignment.create([{
+        _id: assignmentId, assetId: asset._id, employeeId: employee._id,
+        assignedBy: actorId, assignedAt: new Date(),
+      }], { session });
+      const category = await AssetCategory.findById(asset.categoryId).select("name isActive").session(session).lean();
+      return toAssetResponse(asset, category, {
+        _id: assignment._id, assignedAt: assignment.assignedAt, assignedBy: assignment.assignedBy,
+        employee: { _id: employee._id, fullName: employee.fullName },
+      });
+    });
+  } catch (error) {
+    if (error.code === 11000) throw new AppError("Asset already has an open assignment", 409);
+    throw error;
+  }
+};
+
+export const listOwnAssets = async ({ actorId, query = {} }) => {
+  const actor = await checkAccount(actorId);
+  if (actor.role !== "employee") throw new AppError("Employee access required", 403);
+  const { page, limit } = parseOwnAssetQuery(query);
+  const filter = { employeeId: actorId, returnedAt: null };
+  const [assignments, total] = await Promise.all([
+    AssetAssignment.find(filter).select("assetId assignedAt").sort({ assignedAt: -1, _id: -1 })
+      .skip((page - 1) * limit).limit(limit).lean(),
+    AssetAssignment.countDocuments(filter),
+  ]);
+  const assets = assignments.length ? await Asset.find({
+    _id: { $in: assignments.map(assignment => assignment.assetId) },
+    currentAssignmentId: { $in: assignments.map(assignment => assignment._id) },
+  }).select(assetFields).lean() : [];
+  const byId = new Map(assets.map(asset => [String(asset._id), asset]));
+  const categories = assets.length ? await AssetCategory.find({
+    _id: { $in: assets.map(asset => asset.categoryId) },
+  }).select("name isActive").lean() : [];
+  const categoriesById = new Map(categories.map(category => [String(category._id), category]));
+  const items = assignments.map(assignment => {
+    const asset = byId.get(String(assignment.assetId));
+    if (!asset || String(asset.currentAssignmentId) !== String(assignment._id)) {
+      throw new AppError("Asset assignment records need reconciliation", 409);
+    }
+    return toAssetResponse(asset, categoriesById.get(String(asset.categoryId)), {
+      _id: assignment._id, assignedAt: assignment.assignedAt,
+    });
+  });
+  return { items, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
 };

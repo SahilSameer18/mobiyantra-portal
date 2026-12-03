@@ -1,6 +1,8 @@
 import { Router } from "express";
 import { requireAdmin } from "../../middlewares/authenticate.js";
-import { getCategories, addCategory, editCategory, addAsset, getAssets, editAsset } from "./asset.controller.js";
+import {
+  getCategories, addCategory, editCategory, addAsset, getAssets, editAsset, addAssignment, getOwnAssets,
+} from "./asset.controller.js";
 
 export const assetRouter = Router();
 
@@ -14,11 +16,17 @@ assetRouter.post("/categories", requireAdmin, addCategory);
 // PATCH /api/assets/categories/:id: Admin renames, deactivates or reactivates a category.
 assetRouter.patch("/categories/:id", requireAdmin, editCategory);
 
+// GET /api/assets/me: active Employee lists only their own current equipment.
+assetRouter.get("/me", getOwnAssets);
+
 // POST /api/assets: Admin records one physical item with a server-generated tag.
 assetRouter.post("/", requireAdmin, addAsset);
 
 // GET /api/assets: Admin searches and lists inventory, including inactive category labels.
 assetRouter.get("/", requireAdmin, getAssets);
+
+// POST /api/assets/:id/assignments: Admin issues one available item to an active employee.
+assetRouter.post("/:id/assignments", requireAdmin, addAssignment);
 
 // PATCH /api/assets/:id: Admin corrects metadata; tags and assignments cannot be changed.
 assetRouter.patch("/:id", requireAdmin, editAsset);

@@ -75,8 +75,20 @@ const assetUpdateSchema = assetInputSchema.partial().refine(
 const assetQuerySchema = querySchema.omit({ includeInactive: true }).extend({
   search: z.string().trim().max(200).optional(),
   categoryId: categoryIdSchema.optional(),
-}).strict();
+  assignmentStatus: z.enum(["available", "assigned"]).optional(),
+  employeeId: categoryIdSchema.optional(),
+}).strict().refine(
+  data => !(data.assignmentStatus === "available" && data.employeeId),
+  "Available equipment cannot have a current employee filter",
+);
 
 export const parseAssetInput = input => parse(assetInputSchema, input, "Invalid asset input");
 export const parseAssetUpdate = input => parse(assetUpdateSchema, input, "Invalid asset input");
 export const parseAssetQuery = (input = {}) => parse(assetQuerySchema, input, "Invalid asset filters");
+
+export const parseAssignmentInput = input => parse(
+  z.object({ employeeId: categoryIdSchema }).strict(), input, "Invalid assignment input",
+);
+export const parseOwnAssetQuery = (input = {}) => parse(
+  querySchema.omit({ includeInactive: true }), input, "Invalid equipment list filters",
+);

@@ -1,6 +1,7 @@
 import {
   listAssetCategories, createAssetCategory, updateAssetCategory,
   createAsset, listAssets, updateAsset,
+  assignAsset, listOwnAssets,
 } from "./asset.service.js";
 
 export const getCategories = async (req, res) => {
@@ -31,4 +32,14 @@ export const getAssets = async (req, res) => {
 export const editAsset = async (req, res) => {
   const asset = await updateAsset({ actorId: req.user.id, assetId: req.params.id, input: req.body });
   res.json({ success: true, message: "Asset updated", data: asset });
+};
+
+export const addAssignment = async (req, res) => {
+  const asset = await assignAsset({ actorId: req.user.id, assetId: req.params.id, input: req.body });
+  res.status(201).json({ success: true, message: "Asset assigned", data: asset });
+};
+
+export const getOwnAssets = async (req, res) => {
+  const result = await listOwnAssets({ actorId: req.user.id, query: req.query });
+  res.json({ success: true, message: "Your assets retrieved", data: result.items, pagination: result.pagination });
 };

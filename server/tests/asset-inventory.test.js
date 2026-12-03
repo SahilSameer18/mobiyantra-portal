@@ -89,7 +89,7 @@ test("inventory query accepts only safe search/category/pagination inputs", () =
     { search: "Dell", categoryId, page: 2, limit: 5 });
   for (const filters of [{ search: { $ne: null } }, { search: ["Dell"] }, { search: "a".repeat(201) },
     { categoryId: "bad" }, { page: "0" }, { page: "1.5" }, { limit: "101" },
-    { page: "9007199254740991" }, { includeInactive: "true" }, { employeeId: actorId }, { status: "assigned" }]) {
+    { page: "9007199254740991" }, { includeInactive: "true" }, { employeeId: "bad" }, { status: "assigned" }]) {
     assert.throws(() => parseAssetQuery(filters), error => error.statusCode === 400);
   }
 });
