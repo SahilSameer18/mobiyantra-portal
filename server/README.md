@@ -56,6 +56,54 @@ Open [the health endpoint](http://localhost:3000/api/health):
 
 Use your configured port if it differs from `3000`. This endpoint checks that HTTP requests are being answered; it does not check ongoing database connectivity.
 
+## Signup options
+
+Signup uses the active options returned by these public endpoints:
+
+- `GET /api/organizations/companies`
+- `GET /api/organizations/departments`
+- `GET /api/organizations/designations`
+
+The server inserts missing default options at startup. Send the selected `_id` from each list as `company`, `department`, and `designation` in `POST /api/auth/signup`.
+The default options follow the signup form order. Send `phone` as a 10-digit string and dates as `YYYY-MM-DD`. Leave `joinDate` blank or omit it if unknown. The Role field can be omitted or sent as `"employee"`.
+New signup and reset passwords require at least 15 characters and at most 72 UTF-8 bytes. Existing passwords still work for login.
+
+A successful signup creates a `pending` employee account and returns its ID and a message to wait for Admin approval.
+
+## Admin approval
+
+To set up the first Admin, start the server once to initialize the organization options. Save a private JSON file outside the repo with the same fields as signup, using the Admin's email, password and active organization IDs. Omit `role`. From `server/`, run the command with the actual file path:
+
+```powershell
+npm.cmd run admin:bootstrap -- 'C:\path\admin-signup.json'
+```
+
+The command creates an active Admin in the same database as the API. If an Admin already exists, use that account. Delete the private JSON file after setup.
+
+1. Log in with the Admin credentials at `POST /api/auth/login`. Keep the cookies in Postman and use the same host for the next requests.
+2. Send `GET /api/employees/registrations?status=pending`. The response includes pending registrations and their `_id` values. Optional pagination uses `page` and `limit`.
+3. Send `PATCH /api/employees/:id/approval` with that employee's `_id` and JSON body `{"decision":"approve"}` to activate the account or `{"decision":"reject"}` to reject it. A registration already reviewed returns `409`.
+4. Log in with the employee's credentials after approval. Correct credentials for a pending or rejected registration return `403`.
+
+## Login
+
+Send `email` and `password` as JSON to `POST /api/auth/login`. Active accounts receive a 15-minute access JWT in `hrms_session` and a refresh token in `hrms_refresh`. Both cookies are HttpOnly. A login session lasts up to 10 days from the initial login. Pending, rejected, and disabled accounts receive `403` after credential verification. Incorrect credentials return `401`.
+
+- `GET /api/auth/me` returns the safe account details for the current session. In Postman, send it after login with the session cookie.
+- `POST /api/auth/refresh` takes no body. Use the same host as login so Postman sends `hrms_refresh`. A successful response rotates both cookies and keeps the original session expiry. A confirmed replay of a used refresh token revokes that device's session. A competing rotation may return `409`. Clients should send one refresh at a time per session.
+- `POST /api/auth/logout` revokes the current session and clears both cookies. It can use a valid refresh cookie if the access JWT has expired.
+
+Production requires `JWT_SECRET`. Generate it with `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` and set it in the deployment environment. Local development generates a temporary key when the setting is absent. That key changes on restart.
+
+Session cookies use `SameSite=Lax` and add `Secure` in production. Deploy the frontend and API on the same site for browser requests that use these cookies. The login rate limit uses process memory and the Express client IP. Review trusted proxy and shared rate-limit settings before running behind a proxy or scaling to multiple instances.
+
+## Password recovery
+
+Configure `SMTP_HOST`, `SMTP_PORT`, and `SMTP_FROM` in the backend environment. Set both `SMTP_USER` and `SMTP_PASSWORD` if your relay requires authentication. Recovery uses the email the employee entered during signup.
+
+- `POST /api/auth/forgot-password` takes `{"email":"employee@example.test"}`. With email delivery configured it returns the same `202` response for eligible and unknown accounts. The reset link goes to the active account's email.
+- `POST /api/auth/reset-password` takes `token`, `password`, and `confirmPassword` as JSON. The frontend reset page can read the token from the emailed link's `#token=...` fragment. The token expires after 15 minutes and can be used once. A successful reset invalidates previous sessions. Without SMTP configuration the request-link endpoint returns `503`.
+
 ## Tests
 
 From `server/`:
@@ -79,13 +127,13 @@ tests/              Automated checks
 .env.example        Placeholder environment settings
 ```
 
-Import feature routers in the marked area of `src/app.js`, then mount them after middleware and before `notFound` and `errorHandler`. Routes use `/api`, without `/v1`. Individual endpoints belong in their module's routes file.
+Import feature routers in `src/app.js` and mount them on `apiRouter`. The router adds the `/api` prefix. Define individual endpoints in their module's routes file.
 
 ## Current stage
 
-The shared foundation is implemented. All 12 module folders exist, but business features and authentication are not implemented yet. JWT authentication, roles, account approval, file handling, and scheduled jobs still need implementation. Graceful shutdown is not implemented in the current simplified startup.
+Implemented: health check, automatic organization lookup initialization, public signup, Admin registration approval, active-account login, current session lookup, refresh, logout, and password recovery APIs.
 
-Next: B implements the Employee model in `src/modules/employees/`; A implements Auth against that shared model. B owns employee approval/profile operations. The lead owns Leave, Reports, Organizations, and Notifications last.
+Pending: employee profile and directory, Admin organization maintenance, attendance and corrections, holidays, leave and balance accounting, dashboard, calendar, reports, assets, payslips, notifications, file storage and scheduled jobs. Leave approval email is part of the future leave workflow.
 
 Shared interfaces and assignments are documented in `../docs/backend-contracts.md` and `../docs/backend-assignments.md`. The current root `.gitignore` does not exclude `docs/`; include intended handoff documents in a reviewed commit before teammates clone.
 

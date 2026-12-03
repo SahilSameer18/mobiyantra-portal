@@ -24,13 +24,25 @@ test('startup connects before listening and serves the health endpoint', () => {
     import { once } from 'node:events';
     import mongoose from 'mongoose';
     import app from './src/app.js';
+    import { Employee } from './src/modules/employees/employee.model.js';
+    import { Company, Department, Designation } from './src/modules/organizations/organizations.model.js';
     let connected = false;
     let server;
+    const initializedOptions = new Set();
     mongoose.connect = async () => { connected = true; };
+    Employee.aggregate = () => ({ cursor: async function* () {} });
+    for (const model of [Company, Department, Designation]) {
+      model.init = async () => { assert.equal(connected, true); };
+      model.bulkWrite = async (operations) => {
+        assert.ok(operations.every(({ updateOne }) => updateOne.upsert));
+        initializedOptions.add(model.modelName);
+      };
+    }
     const listen = app.listen.bind(app);
     app.listen = (port, callback) => {
       assert.equal(port, 3000);
       assert.equal(connected, true);
+      assert.equal(initializedOptions.size, 3);
       // Use a free test port instead of taking the developer's port 3000.
       server = listen(0, '127.0.0.1', callback);
       return server;
