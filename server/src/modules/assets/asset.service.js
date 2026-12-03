@@ -4,6 +4,7 @@ import { AssetCategory } from "./asset-category.model.js";
 import { Asset } from "./asset.model.js";
 import { AssetTagCounter } from "./asset-tag-counter.model.js";
 import { AssetAssignment } from "./asset-assignment.model.js";
+import { AssetRequest } from "./asset-request.model.js";
 import {
   parseCategoryInput,
   parseCategoryUpdate,
@@ -13,6 +14,10 @@ import {
   parseAssetQuery,
   parseAssignmentInput,
   parseOwnAssetQuery,
+  parseAssetRequestInput,
+  parseAssetRequestQuery,
+  parseAssetRequestDecision,
+  parseAssetRequestCancellation,
 } from "./asset.validation.js";
 import { AppError } from "../../utils/AppError.js";
 
@@ -144,10 +149,10 @@ const loadCurrentAssignments = async (assets) => {
   }));
 };
 
-const getActiveCategory = async (categoryId) => {
-  const category = await AssetCategory.findById(categoryId)
-    .select("name isActive")
-    .lean();
+const getActiveCategory = async (categoryId, session) => {
+  const query = AssetCategory.findById(categoryId).select("name isActive");
+  if (session) query.session(session);
+  const category = await query.lean();
   if (!category?.isActive)
     throw new AppError("Select an existing active asset category", 400);
   return category;
@@ -357,4 +362,136 @@ export const listOwnAssets = async ({ actorId, query = {} }) => {
     });
   });
   return { items, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
+};
+
+const checkEmployeeAccount = async actorId => {
+  const actor = await checkAccount(actorId);
+  if (actor.role !== "employee") throw new AppError("Employee access required", 403);
+};
+
+const requestFields = "employeeId type categoryId description status decidedBy decidedAt remark cancelledAt createdAt updatedAt";
+const toRequestResponse = (request, category) => ({
+  _id: request._id,
+  employeeId: request.employeeId,
+  type: request.type,
+  categoryId: request.categoryId,
+  category: category ? { _id: category._id, name: category.name, isActive: category.isActive } : null,
+  description: request.description,
+  status: request.status,
+  decidedBy: request.decidedBy ?? null,
+  decidedAt: request.decidedAt ?? null,
+  remark: request.remark ?? null,
+  cancelledAt: request.cancelledAt ?? null,
+  createdAt: request.createdAt,
+  updatedAt: request.updatedAt,
+});
+
+export const createAssetRequest = async ({ actorId, input }) => {
+  await checkEmployeeAccount(actorId);
+  const data = parseAssetRequestInput(input);
+  try {
+    await AssetRequest.init();
+  } catch (error) {
+    if (error.code === 11000) throw new AppError("Equipment request indexes need reconciliation", 503);
+    throw error;
+  }
+  try {
+    return await mongoose.connection.transaction(async session => {
+      // Coordinate stored eligibility with the request write; the unique index prevents duplicates.
+      const employee = await Employee.findOneAndUpdate(
+        { _id: actorId }, { $inc: { __v: 1 } }, { returnDocument: "after", session },
+      ).select("role status").lean();
+      if (!employee) throw new AppError("Account not found", 404);
+      if (employee.role !== "employee" || employee.status !== "active") {
+        throw new AppError("Employee access required", 403);
+      }
+      const category = await getActiveCategory(data.categoryId, session);
+      const [request] = await AssetRequest.create([{
+        ...data, employeeId: actorId, type: "new", status: "pending",
+      }], { session });
+      return toRequestResponse(request, category);
+    });
+  } catch (error) {
+    if (error.code === 11000) throw new AppError("An open equipment request already exists for this category", 409);
+    throw error;
+  }
+};
+
+const listRequests = async (filters, ownEmployeeId) => {
+  const { type, status, categoryId, employeeId, page, limit } = filters;
+  const filter = { type: type ?? "new" };
+  if (status) filter.status = status;
+  if (categoryId) filter.categoryId = categoryId;
+  if (ownEmployeeId || employeeId) filter.employeeId = ownEmployeeId ?? employeeId;
+  const [requests, total] = await Promise.all([
+    AssetRequest.find(filter).select(requestFields).sort({ createdAt: -1, _id: -1 })
+      .skip((page - 1) * limit).limit(limit).lean(),
+    AssetRequest.countDocuments(filter),
+  ]);
+  const categories = requests.length ? await AssetCategory.find({
+    _id: { $in: requests.map(request => request.categoryId) },
+  }).select("name isActive").lean() : [];
+  const categoriesById = new Map(categories.map(category => [String(category._id), category]));
+  const employees = !ownEmployeeId && requests.length ? await Employee.find({
+    _id: { $in: requests.map(request => request.employeeId) },
+  }).select("fullName").lean() : [];
+  const employeesById = new Map(employees.map(employee => [String(employee._id), employee]));
+  const items = requests.map(request => {
+    const item = toRequestResponse(request, categoriesById.get(String(request.categoryId)));
+    if (!ownEmployeeId) {
+      item.employee = { _id: request.employeeId, fullName: employeesById.get(String(request.employeeId))?.fullName ?? null };
+    }
+    return item;
+  });
+  return { items, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
+};
+
+export const listOwnAssetRequests = async ({ actorId, query = {} }) => {
+  await checkEmployeeAccount(actorId);
+  return listRequests(parseAssetRequestQuery(query), actorId);
+};
+
+export const listAssetRequests = async ({ actorId, query = {} }) => {
+  await checkAccount(actorId, true);
+  return listRequests(parseAssetRequestQuery(query, true));
+};
+
+const requestWithCategory = async request => {
+  const category = await AssetCategory.findById(request.categoryId).select("name isActive").lean();
+  return toRequestResponse(request, category);
+};
+
+export const cancelAssetRequest = async ({ actorId, requestId, input }) => {
+  await checkEmployeeAccount(actorId);
+  if (!mongoose.isObjectIdOrHexString(requestId)) throw new AppError("Invalid request ID", 400);
+  parseAssetRequestCancellation(input);
+  const ownerFilter = { _id: requestId, employeeId: actorId, type: "new" };
+  // Cancellation and Admin decisions compete on the same Pending state.
+  const request = await AssetRequest.findOneAndUpdate(
+    { ...ownerFilter, status: "pending" }, { $set: { status: "cancelled", cancelledAt: new Date() } },
+    { returnDocument: "after", runValidators: true },
+  ).select(requestFields).lean();
+  if (!request) {
+    if (!await AssetRequest.exists(ownerFilter)) throw new AppError("Equipment request not found", 404);
+    throw new AppError("Only Pending requests can be cancelled", 409);
+  }
+  return requestWithCategory(request);
+};
+
+export const decideAssetRequest = async ({ actorId, requestId, input }) => {
+  await checkAccount(actorId, true);
+  if (!mongoose.isObjectIdOrHexString(requestId)) throw new AppError("Invalid request ID", 400);
+  const { decision, remark } = parseAssetRequestDecision(input);
+  const filter = { _id: requestId, type: "new" };
+  const request = await AssetRequest.findOneAndUpdate(
+    { ...filter, status: "pending" },
+    { $set: { status: decision, remark: remark ?? null, decidedBy: actorId, decidedAt: new Date() } },
+    { returnDocument: "after", runValidators: true },
+  ).select(requestFields).lean();
+  if (!request) {
+    if (!await AssetRequest.exists(filter)) throw new AppError("Equipment request not found", 404);
+    throw new AppError("Only Pending requests can be decided", 409);
+  }
+  // Approval is not issuance: leave inventory and assignments untouched until fulfillment.
+  return requestWithCategory(request);
 };

@@ -2,6 +2,7 @@ import { Router } from "express";
 import { requireAdmin } from "../../middlewares/authenticate.js";
 import {
   getCategories, addCategory, editCategory, addAsset, getAssets, editAsset, addAssignment, getOwnAssets,
+  addEquipmentRequest, getOwnRequests, getRequests, cancelEquipmentRequest, decideEquipmentRequest,
 } from "./asset.controller.js";
 
 export const assetRouter = Router();
@@ -18,6 +19,21 @@ assetRouter.patch("/categories/:id", requireAdmin, editCategory);
 
 // GET /api/assets/me: active Employee lists only their own current equipment.
 assetRouter.get("/me", getOwnAssets);
+
+// POST /api/assets/requests: active Employee requests one item by category.
+assetRouter.post("/requests", addEquipmentRequest);
+
+// GET /api/assets/requests/me: active Employee lists only their own request history.
+assetRouter.get("/requests/me", getOwnRequests);
+
+// GET /api/assets/requests: Admin filters and reviews equipment requests.
+assetRouter.get("/requests", requireAdmin, getRequests);
+
+// PATCH /api/assets/requests/:id/cancel: Employee owner cancels a Pending request.
+assetRouter.patch("/requests/:id/cancel", cancelEquipmentRequest);
+
+// PATCH /api/assets/requests/:id/decision: Admin approves or rejects a Pending request.
+assetRouter.patch("/requests/:id/decision", requireAdmin, decideEquipmentRequest);
 
 // POST /api/assets: Admin records one physical item with a server-generated tag.
 assetRouter.post("/", requireAdmin, addAsset);

@@ -92,3 +92,27 @@ export const parseAssignmentInput = input => parse(
 export const parseOwnAssetQuery = (input = {}) => parse(
   querySchema.omit({ includeInactive: true }), input, "Invalid equipment list filters",
 );
+
+const requestTextSchema = z.string().trim().min(1).max(1000);
+const requestInputSchema = z.object({
+  categoryId: categoryIdSchema,
+  description: requestTextSchema,
+}).strict();
+const requestQuerySchema = querySchema.omit({ includeInactive: true }).extend({
+  type: z.literal("new").optional(),
+  status: z.enum(["pending", "approved", "rejected", "cancelled", "completed"]).optional(),
+  categoryId: categoryIdSchema.optional(),
+}).strict();
+const adminRequestQuerySchema = requestQuerySchema.extend({ employeeId: categoryIdSchema.optional() });
+const decisionSchema = z.object({
+  decision: z.enum(["approved", "rejected"]),
+  remark: requestTextSchema.optional(),
+}).strict().refine(data => data.decision !== "rejected" || Boolean(data.remark), "A rejection reason is required");
+const cancellationSchema = z.object({}).strict();
+
+export const parseAssetRequestInput = input => parse(requestInputSchema, input, "Invalid equipment request");
+export const parseAssetRequestQuery = (input = {}, admin = false) => parse(
+  admin ? adminRequestQuerySchema : requestQuerySchema, input, "Invalid equipment request filters",
+);
+export const parseAssetRequestDecision = input => parse(decisionSchema, input, "Invalid equipment request decision");
+export const parseAssetRequestCancellation = (input = {}) => parse(cancellationSchema, input, "Cancellation accepts no fields");
