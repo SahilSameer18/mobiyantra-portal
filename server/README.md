@@ -87,7 +87,82 @@ Explicit helper verification (creates and retains three tiny fictional PNG/PDF/J
 node server/scripts/verify-storage.js --upload-test-files --use-upload-helper
 ```
 
-The helper generates fresh IDs; `--run-id` cannot be combined with this mode. Development acceptance on 3 December 2026 passed actual helper uploads, metadata checks, exact signed read bytes/MIME, unsigned original/public-path denial and unsigned image-transform denial. Provider error/timeout/cancellation paths were tested with simulated responses, not deliberately failed live uploads. Protected-read and delete helpers, application file routes and module ownership integration remain later phases.
+The helper generates fresh IDs; `--run-id` cannot be combined with this mode. Development acceptance on 3 December 2026 passed actual helper uploads, metadata checks, exact signed read bytes/MIME, unsigned original/public-path denial and unsigned image-transform denial. Provider error/timeout/cancellation paths were tested with simulated responses, not deliberately failed live uploads. Protected reading is implemented below; deletion, application file routes and module ownership integration remain later phases.
+
+### Protected file reader (Phase 5)
+
+`openPrivateFile(metadata, { signal } = {})` in `src/utils/fileStorage.js` returns `{ stream, mimeType, sizeBytes }`. **Authorize the module record before calling it.** Pass a plain object containing only its selected `{ storageKey, mimeType, sizeBytes }`; omit MongoDB subdocument bookkeeping such as `_id`. Never accept this metadata directly from the client. A storage key is not an access token.
+
+The reader validates the v1 locator's current environment, supported purpose, generated UUID, MIME and positive integer size within the upload limit. Invalid stored metadata fails with 500 before provider access. It signs an authenticated, 60-second provider download URL internally and requests only the expected HTTPS Cloudinary API destination, without redirects or decompression. It returns no provider URL/response headers.
+
+Before opening, it checks status, MIME, encoding and Content-Length when supplied. While streaming it enforces actual bytes and exact expected EOF, including chunked bodies. A 15-second total deadline covers connection, headers and body consumption; cancellation or destroying an unused stream closes its owned request/response/agent. Consume/pipe the stream promptly; simply receiving it does not complete a read.
+
+Missing provider objects return a generic 404; provider permissions, redirects, network/content errors map to 502, deadlines to 504, and missing configuration to 503. Once the helper has returned, later failures are **stream errors**, not a second promise rejection. Already-sent file bytes cannot be replaced by a JSON error.
+
+Controller recipe, to be adopted by the consuming module after real Auth/record authorization (no production endpoint is mounted by storage):
+
+```js
+const abort = new AbortController();
+res.once('close', () => abort.abort());
+res.set({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+const forward = (error) => {
+  if (res.destroyed) return;
+  if (!res.headersSent) {
+    for (const name of ['Content-Type', 'Content-Length', 'Content-Disposition']) {
+      res.removeHeader(name);
+    }
+  }
+  next(error); // Shared handler forwards errors after headers so Express closes.
+};
+try {
+  const file = await openPrivateFile(metadata, { signal: abort.signal });
+  if (file.stream.errored) throw file.stream.errored;
+  const image = file.mimeType !== 'application/pdf';
+  const name = image
+    ? (file.mimeType === 'image/jpeg' ? 'profile.jpg' : 'profile.png')
+    : 'payslip.pdf';
+  res.set({
+    'Content-Type': file.mimeType,
+    'Content-Length': String(file.sizeBytes),
+    'Content-Disposition': `${image ? 'inline' : 'attachment'}; filename="${name}"`,
+  });
+  file.stream.once('error', forward);
+  file.stream.pipe(res);
+} catch (error) { forward(error); }
+```
+
+The documented recipe is exercised in a test-only Express server with simulated access rules: safe headers, denial before provider requests, pre-header JSON errors, interrupted transfers and browser disconnects. It does not prove future profile/Payslip routes' real cookie/database permissions. Use only the trusted headers above, never forward provider cookies/location or put employee information into filenames.
+
+Read-only provider verification can reuse the earlier fictional fixtures. Supply a local JSON array with their three exact metadata objects (PNG/PDF/JPEG) and run from the project root:
+
+```powershell
+node server/scripts/verify-storage.js --read-existing-files=path/to/local-fixture-metadata.json
+```
+
+This mode compares the new reader's bytes/MIME with known fictional fixtures and checks unsigned-access denial separately. It refuses upload/run-ID options, performs no uploads/deletions or database operations, and must not be pointed at real employee records. Development proof on 3 December 2026 passed for the three existing Phase 4 objects without creating more files. Fault/deadline/controller cases were tested with simulated provider streams.
+
+### Exact deletion and replacement safety (Phase 6)
+
+`deletePrivateFile(metadata, { signal } = {})` in `src/utils/fileStorage.js` deletes one **module-authorized, confirmed-unused** object. It reuses the same plain metadata/current-environment v1 locator checks as the reader; it does not decide ownership, retention, references or eligibility. Never pass a client-selected storage key as authority.
+
+It calls the SDK's exact-ID destroy operation with authenticated delivery, derived image/raw type, PDF ID suffix where applicable and `invalidate: true`. Only `result: 'ok'` yields `{ deleted: true }`; confirmed `result: 'not found'` yields `{ deleted: false }`. Other responses/provider failures are safe 502 errors, deadlines 504, missing configuration 503 and invalid stored metadata 500 before a provider call. Cancellation is a safe failure, not confirmation of deletion.
+
+The request has a dedicated agent and a 15-second absolute/provider deadline, with settle-once and late-callback protection. It does not retry, bulk-delete, scan folders, clear database references or create a queue. A timeout can occur after remote deletion; recheck eligibility before any retry. Invalidation is not instant erasure of already-delivered copies. Diagnostic logging is best effort; logging failure cannot replace the original deletion error.
+
+Replacement/removal integration belongs to the module owner. An executable **test-only** recipe and simulated conditional-reference store are in [file-storage tests](tests/file-storage.test.js); they must not be imported as production services. Apply these steps to the actual authorized model operation:
+
+1. Load the permitted current reference, validate/upload a fresh candidate and keep the old file available.
+2. Conditionally save the candidate only if the exact expected reference still matches (including an initial null) and the account/record is still eligible. Use the module's actual model and permissions; never reuse a storage key for a new object or share one object across owning records under this recipe.
+3. A confirmed matching save is business success. Then clean up the superseded old object. A confirmed no-match is a conflict; only that operation's confirmed-unused candidate is eligible for cleanup.
+4. If a write throws with unknown commit outcome, retain both objects. An authoritative read that positively confirms the fresh candidate can establish the desired saved state. Seeing old/null/another reference, or a failed/stale read-back, does **not** prove a pending write cannot commit later; defer cleanup until that uncertainty is resolved.
+5. Removal conditionally clears the expected reference first, then deletes the confirmed-unreferenced object. A stale remove must not delete the newer photo/document. Module-specific repeat-action response policy remains the module owner's decision.
+6. Cleanup failure after a saved change must not make the API report that change as failed. Retain an internal cleanup item with safe locator/MIME/size/stage information. If cleanup recording also fails, preserve the business outcome and surface an internal recovery limitation; do not invent durable delivery or expose cleanup metadata to employee-facing JSON.
+
+Manual retry must first establish that the associated uncertain write has a terminal/resolved outcome, then recheck current references and module retention/eligibility. A current-reference check alone cannot settle a still-pending write. Stop if the check is unavailable or the object is current. Already-absent deletion is safe to repeat after those checks.
+
+Reliable retention of cleanup work is a **module rollout dependency**. No persistent cleanup queue/scheduler was added here; process logs alone are not crash-safe. Agree a retained record/retry mechanism before operational use. Payslip publication/replacement/deletion/retention policies remain undecided; this helper does not authorize deleting published HR documents. A still owns actual Employee/profile mutations.
+
+Phase 6 deletion/failure and replacement/removal tests use simulated provider/database operations. **No live object was deleted**, including the earlier provider proof files. Actual Cloudinary deletion acceptance requires explicit approval for a named disposable object; real module writes, races, rollback and cleanup durability remain integration work.
 
 ## Run
 

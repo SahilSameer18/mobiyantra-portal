@@ -1,19 +1,26 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { getStorageClient, storageFolder } from '../src/config/storage.js';
-import { uploadPrivateFile } from '../src/utils/fileStorage.js';
+import { uploadPrivateFile, openPrivateFile } from '../src/utils/fileStorage.js';
 import sharp from 'sharp';
 
 // Explicit opt-in: two fictional files, or three with --use-upload-helper.
-// The probe never deletes files,
+// --read-existing-files is read-only. The probe never deletes files,
 // never connects to MongoDB, and never prints credentials or signed URLs.
-if (!process.argv.includes('--upload-test-files')) {
-  console.error('Pass --upload-test-files to create a fictional PNG and PDF in Cloudinary.');
+const readPrefix = '--read-existing-files=';
+const existingFile = process.argv.find((argument) => argument.startsWith(readPrefix))?.slice(readPrefix.length);
+if (!existingFile && !process.argv.includes('--upload-test-files')) {
+  console.error('Pass --upload-test-files, or --read-existing-files=<metadata JSON> for read-only verification.');
   process.exit(1);
 }
 
 const requestedRun = process.argv.find((argument) => argument.startsWith('--run-id='))?.slice(9);
-const useHelper = process.argv.includes('--use-upload-helper');
+const useHelper = Boolean(existingFile) || process.argv.includes('--use-upload-helper');
+if (existingFile && (requestedRun || process.argv.includes('--upload-test-files') || process.argv.includes('--use-upload-helper'))) {
+  console.error('Read-only verification cannot be combined with upload/run-ID options.');
+  process.exit(1);
+}
 if (useHelper && requestedRun) {
   console.error('Helper verification generates fresh IDs; --run-id is only for the original setup probe.');
   process.exit(1);
@@ -66,10 +73,12 @@ async function read(url, expectedBytes) {
   return { status: response.status, mimeType: response.headers.get('content-type')?.split(';')[0], bytes: Buffer.concat(chunks) };
 }
 
-const report = { runId, mode: useHelper ? 'upload-helper' : 'provider-setup', folder: storageFolder, files: [], passed: false };
+const report = { runId, mode: existingFile ? 'read-helper' : useHelper ? 'upload-helper' : 'provider-setup', folder: storageFolder, files: [], passed: false };
 let step = 'configuration';
 try {
   const client = getStorageClient();
+  const existing = existingFile ? JSON.parse(readFileSync(existingFile, 'utf8')) : null;
+  if (existing) assert.ok(Array.isArray(existing) && existing.length === 3);
   const files = [
     { purpose: 'profilePhoto', resourceType: 'image', format: 'png', mimeType: 'image/png', bytes: png },
     { purpose: 'payslip', resourceType: 'raw', format: 'pdf', mimeType: 'application/pdf', bytes: fictionalPdf() },
@@ -82,7 +91,17 @@ try {
     step = `${file.purpose}:upload`;
     let publicId;
     let evidence;
-    if (useHelper) {
+    let reader;
+    if (existingFile) {
+      step = `${file.purpose}:protected-read`;
+      const metadata = existing.find((entry) => entry.mimeType === file.mimeType);
+      assert.ok(metadata);
+      assert.equal(metadata.sizeBytes, file.bytes.length);
+      reader = await openPrivateFile(metadata);
+      const id = metadata.storageKey.split(':').at(-1);
+      publicId = `${storageFolder}/${file.purpose}/${id}${file.resourceType === 'raw' ? '.pdf' : ''}`;
+      evidence = { purpose: file.purpose, publicId, resourceType: file.resourceType, deliveryType: 'authenticated', metadataVerified: true };
+    } else if (useHelper) {
       const metadata = await uploadPrivateFile({ buffer: file.bytes, purpose: file.purpose });
       const parts = metadata.storageKey.split(':');
       assert.equal(parts.length, 5);
@@ -105,11 +124,18 @@ try {
     }
     report.files.push(evidence);
     step = `${file.purpose}:protected-read`;
-    const signed = client.utils.private_download_url(publicId, file.format, {
-      resource_type: file.resourceType, type: 'authenticated',
-      expires_at: Math.floor(Date.now() / 1000) + 60,
-    });
-    const result = await read(signed, file.bytes.length);
+    let result;
+    if (reader) {
+      const chunks = [];
+      for await (const chunk of reader.stream) chunks.push(chunk);
+      result = { status: 200, mimeType: reader.mimeType, bytes: Buffer.concat(chunks) };
+    } else {
+      const signed = client.utils.private_download_url(publicId, file.format, {
+        resource_type: file.resourceType, type: 'authenticated',
+        expires_at: Math.floor(Date.now() / 1000) + 60,
+      });
+      result = await read(signed, file.bytes.length);
+    }
     evidence.readResponse = { status: result.status, mimeType: result.mimeType, bytesMatch: result.bytes.equals(file.bytes) };
     assert.equal(result.status, 200);
     assert.equal(result.mimeType, file.mimeType);
