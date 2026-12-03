@@ -54,6 +54,25 @@ It checks protected PNG/raw-PDF byte delivery, unsigned original/public-path den
 
 Development verification, 3 December 2026: configuration tests, the folder-scoped grant and actual authenticated PNG/raw-PDF upload/read proof passed. Signed reads returned exact bytes and expected MIME; unsigned original/public paths and image transformation were denied. Temporary administrative setup settings were removed locally. This verifies the provider setup, not application file routes or module ownership checks, which are not built yet. Fictional proof files are retained; no database changes were made.
 
+### Shared upload validation (Phase 3)
+
+`createSingleFileUpload(purpose, { allowedFields: [] })` from `src/middlewares/upload.js` returns route-scoped middleware. Mount it **after** real authentication, module permission/ownership checks and the trusted mutation Origin check. It is not mounted on any production route yet. One multipart file field named `file` is required; text fields are rejected unless explicitly allowlisted. Modules still validate the allowed fields' business values with their own schemas.
+
+The result is `req.uploadedFile = { buffer, mimeType, sizeBytes }`, validated from actual bytes. Use `validateFile({ buffer, purpose }, { signal })` from `src/utils/fileValidation.js` for internal revalidation when the storage upload helper is built. Header/filename validation is an early filter, not sufficient by itself.
+
+| Purpose | Accepted content | Maximum bytes |
+|---|---|---|
+| `profilePhoto` | Decodable JPG/JPEG or PNG; filename and declared MIME must agree | 2,097,152 |
+| `payslip` | Parseable, unencrypted PDF with at least one page | 5,242,880 |
+
+Exact limits are accepted. Empty files, spoofed/mismatched content, unsupported types, extra files, malformed multipart input and unexpected/repeated fields return 400; oversize files return 413. JSON/base64 and client-provided remote URLs are not supported upload inputs. Only allowlisted purposes are enabled.
+
+Technical guards: two active uploads per process (held until response completion/close), 20 attempts per IP per 15 minutes per middleware instance, a 30-second total request budget, at most eight allowlisted text fields with 1,024 bytes each, 50-byte field names, a 16-million-pixel image limit and a 10-second parser-worker budget. Busy slots return 503 and rate limiting returns 429; the request budget closes a stalled connection. Configure trusted proxies correctly at deployment before relying on IP limits. Limits are process-local, not a distributed global quota.
+
+The user approved `multer` for bounded multipart reception, `sharp` for image decoding, and `pdf-lib` for PDF structural parsing. Parsing runs in a worker with a 64 MB old-generation JavaScript heap budget; this is not a total native-memory cap. Files are not rewritten, sanitized or malware-scanned. These checks detect invalid content supported by the decoders; they do not establish that every PDF stream/action is safe or render every page. Do not describe accepted files as malware-free.
+
+Automated verification covers the middleware through a test-only Express route with simulated identities, actual multipart parsing and real local decoders. It does not verify profile/Payslip routes, real cookie integration for those unbuilt routes, or a deployed upload flow. No provider/database calls are made by this layer.
+
 ## Run
 
 From `server/`:
