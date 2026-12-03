@@ -241,7 +241,7 @@ test("main-app category routes enforce real cookies, stored roles, origin and vi
   assert.equal(disabled.status, 403);
   await disabled.arrayBuffer();
   actor.status = "active";
-  for (const [method, path] of [["DELETE", `/categories/${categoryId}`], ["GET", "/"]]) {
+  for (const [method, path] of [["DELETE", `/categories/${categoryId}`], ["POST", `/${categoryId}/assignments`]]) {
     const unimplemented = await send(method, path);
     assert.equal(unimplemented.status, 404);
     await unimplemented.arrayBuffer();

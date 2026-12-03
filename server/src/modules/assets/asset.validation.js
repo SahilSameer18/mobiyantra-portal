@@ -41,11 +41,11 @@ const querySchema = z
   })
   .strict();
 
-const parse = (schema, input) => {
+const parse = (schema, input, message = "Invalid asset category input") => {
   const result = schema.safeParse(input);
   if (!result.success) {
     throw new AppError(
-      "Invalid asset category input",
+      message,
       400,
       result.error.issues.map((issue) => ({
         field: issue.path.join(".") || "request",
@@ -59,3 +59,24 @@ const parse = (schema, input) => {
 export const parseCategoryInput = (input) => parse(createSchema, input);
 export const parseCategoryUpdate = (input) => parse(updateSchema, input);
 export const parseCategoryQuery = (input = {}) => parse(querySchema, input);
+
+const assetNameSchema = z.string().trim().transform(value => value.replace(/\s+/g, " "))
+  .pipe(z.string().min(1, "Asset name is required").max(200));
+const categoryIdSchema = z.string().regex(/^[a-f\d]{24}$/i, "Enter a valid category ID");
+const serialSchema = z.string().trim().min(1, "Serial number cannot be blank").max(200).nullable();
+const assetInputSchema = z.object({
+  name: assetNameSchema,
+  categoryId: categoryIdSchema,
+  serialNumber: serialSchema.optional(),
+}).strict();
+const assetUpdateSchema = assetInputSchema.partial().refine(
+  data => Object.values(data).some(value => value !== undefined), "Provide asset details to update",
+);
+const assetQuerySchema = querySchema.omit({ includeInactive: true }).extend({
+  search: z.string().trim().max(200).optional(),
+  categoryId: categoryIdSchema.optional(),
+}).strict();
+
+export const parseAssetInput = input => parse(assetInputSchema, input, "Invalid asset input");
+export const parseAssetUpdate = input => parse(assetUpdateSchema, input, "Invalid asset input");
+export const parseAssetQuery = (input = {}) => parse(assetQuerySchema, input, "Invalid asset filters");
