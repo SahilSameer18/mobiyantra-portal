@@ -103,7 +103,7 @@ test("missing, non-Approved and unimplemented request types do not claim equipme
   read.mock.mockImplementation(() => query(null));
   await assert.rejects(completeAssetRequest({ actorId, requestId, input: { assetId } }), status(404));
   for (const change of [{ status: "pending" }, { status: "rejected" }, { status: "cancelled" },
-    { status: "completed" }, { type: "repair" }]) {
+    { status: "completed" }, { type: "return" }]) {
     read.mock.mockImplementation(() => query({ ...request, ...change }));
     await assert.rejects(completeAssetRequest({ actorId, requestId, input: { assetId } }), status(409));
   }
@@ -163,7 +163,7 @@ test("index errors stop completion before a transaction and open-assignment conf
   await assert.rejects(completeAssetRequest({ actorId, requestId, input: { assetId } }), status(409));
 });
 
-test("completion checks stored Admin permission and validates input before transactions", async t => {
+test("completion checks stored Admin permission/IDs and validates the body using the stored type", async t => {
   const { transaction } = setup(t);
   for (const [record, expected] of [[null, 404], [employee, 403], [{ ...actor, status: "disabled" }, 403]]) {
     t.mock.method(Employee, "findById", () => query(record));
@@ -172,7 +172,7 @@ test("completion checks stored Admin permission and validates input before trans
   t.mock.method(Employee, "findById", () => query(actor));
   await assert.rejects(completeAssetRequest({ actorId, requestId: "bad", input: { assetId } }), status(400));
   await assert.rejects(completeAssetRequest({ actorId, requestId, input: { assetId, employeeId } }), status(400));
-  assert.equal(transaction.mock.callCount(), 0);
+  assert.equal(transaction.mock.callCount(), 1);
 });
 
 test("request history returns stored completion links without resolving the asset's current holder", async t => {

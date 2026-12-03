@@ -3,6 +3,7 @@ import { requireAdmin } from "../../middlewares/authenticate.js";
 import {
   getCategories, addCategory, editCategory, addAsset, getAssets, editAsset, addAssignment, getOwnAssets,
   addEquipmentRequest, getOwnRequests, getRequests, cancelEquipmentRequest, decideEquipmentRequest, completeEquipmentRequest,
+  addAssetRepairRequest,
 } from "./asset.controller.js";
 
 export const assetRouter = Router();
@@ -35,7 +36,7 @@ assetRouter.patch("/requests/:id/cancel", cancelEquipmentRequest);
 // PATCH /api/assets/requests/:id/decision: Admin approves or rejects a Pending request.
 assetRouter.patch("/requests/:id/decision", requireAdmin, decideEquipmentRequest);
 
-// PATCH /api/assets/requests/:id/complete: Admin issues matching equipment for an Approved request.
+// PATCH /api/assets/requests/:id/complete: Admin fulfills new requests or completes an Approved repair.
 assetRouter.patch("/requests/:id/complete", requireAdmin, completeEquipmentRequest);
 
 // POST /api/assets: Admin records one physical item with a server-generated tag.
@@ -46,6 +47,9 @@ assetRouter.get("/", requireAdmin, getAssets);
 
 // POST /api/assets/:id/assignments: Admin issues one available item to an active employee.
 assetRouter.post("/:id/assignments", requireAdmin, addAssignment);
+
+// POST /api/assets/:id/requests: current Employee holder requests repair of their equipment.
+assetRouter.post("/:id/requests", addAssetRepairRequest);
 
 // PATCH /api/assets/:id: Admin corrects metadata; tags and assignments cannot be changed.
 assetRouter.patch("/:id", requireAdmin, editAsset);

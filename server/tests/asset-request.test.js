@@ -72,7 +72,8 @@ test("request queries enforce privacy, known type/status, safe pagination and st
   assert.deepEqual(parseAssetRequestQuery(), { page: 1, limit: 20 });
   assert.equal(parseAssetRequestQuery({ employeeId, status: "approved", type: "new" }, true).employeeId, employeeId);
   assert.equal(parseAssetRequestQuery({ status: "completed" }).status, "completed");
-  for (const filters of [{ employeeId }, { type: "repair" }, { type: "return" }, { status: "unknown" },
+  assert.equal(parseAssetRequestQuery({ type: "repair" }).type, "repair");
+  for (const filters of [{ employeeId }, { type: "return" }, { status: "unknown" },
     { page: "0" }, { limit: "101" }, { page: "9007199254740991" }, { categoryId: "bad" },
     { status: ["pending"] }, { categoryId: { $ne: null } }, { search: "Monitor" }]) {
     assert.throws(() => parseAssetRequestQuery(filters), status(400));
@@ -157,7 +158,7 @@ test("duplicate requests map to conflict; unusable index stops writes and other 
 test("request lists scope employees, filter Admin results and project minimal safe labels", async t => {
   setup(t);
   const find = t.mock.method(AssetRequest, "find", filter => {
-    assert.deepEqual(filter, { type: "new", employeeId }); return query([row]);
+    assert.deepEqual(filter, { type: { $in: ["new", "repair"] }, employeeId }); return query([row]);
   });
   t.mock.method(AssetRequest, "countDocuments", async () => 1);
   t.mock.method(AssetCategory, "find", () => query([{ ...category, isActive: false, privateField: "secret" }]));
@@ -169,7 +170,7 @@ test("request lists scope employees, filter Admin results and project minimal sa
   assert.ok(!JSON.stringify(own).includes("secret"));
   t.mock.method(Employee, "findById", () => query(admin));
   find.mock.mockImplementation(filter => {
-    assert.deepEqual(filter, { type: "new", status: "pending", categoryId, employeeId });
+    assert.deepEqual(filter, { type: { $in: ["new", "repair"] }, status: "pending", categoryId, employeeId });
     const result = query([row]);
     result.sort = sort => { assert.deepEqual(sort, { createdAt: -1, _id: -1 }); return result; };
     result.skip = offset => { assert.equal(offset, 5); return result; };
@@ -204,7 +205,7 @@ test("cancellation condition includes owner and Pending state and preserves requ
   setup(t);
   t.mock.method(AssetCategory, "findById", () => query({ ...category, isActive: false }));
   t.mock.method(AssetRequest, "findOneAndUpdate", (filter, update, options) => {
-    assert.deepEqual(filter, { _id: requestId, employeeId, type: "new", status: "pending" });
+    assert.deepEqual(filter, { _id: requestId, employeeId, type: { $in: ["new", "repair"] }, status: "pending" });
     assert.equal(update.$set.status, "cancelled");
     assert.ok(update.$set.cancelledAt instanceof Date);
     assert.equal(options.runValidators, true);
@@ -221,7 +222,7 @@ test("cancellation hides other owners and rejects missing, repeated or decided r
   setup(t);
   t.mock.method(AssetRequest, "findOneAndUpdate", () => query(null));
   t.mock.method(AssetRequest, "exists", filter => {
-    assert.deepEqual(filter, { _id: requestId, employeeId, type: "new" }); return query(null);
+    assert.deepEqual(filter, { _id: requestId, employeeId, type: { $in: ["new", "repair"] } }); return query(null);
   });
   await assert.rejects(cancelAssetRequest({ actorId: employeeId, requestId }), status(404));
   t.mock.method(AssetRequest, "exists", () => query({ _id: requestId }));
@@ -237,7 +238,7 @@ test("Admin decisions store server actor/time atomically and never issue or rese
   }
   t.mock.method(AssetCategory, "findById", () => query({ ...category, isActive: false }));
   t.mock.method(AssetRequest, "findOneAndUpdate", (filter, update, options) => {
-    assert.deepEqual(filter, { _id: requestId, type: "new", status: "pending" });
+    assert.deepEqual(filter, { _id: requestId, type: { $in: ["new", "repair"] }, status: "pending" });
     assert.equal(update.$set.decidedBy, adminId);
     assert.ok(update.$set.decidedAt instanceof Date);
     assert.equal(options.returnDocument, "after");

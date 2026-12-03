@@ -99,7 +99,7 @@ const requestInputSchema = z.object({
   description: requestTextSchema,
 }).strict();
 const requestQuerySchema = querySchema.omit({ includeInactive: true }).extend({
-  type: z.literal("new").optional(),
+  type: z.enum(["new", "repair"]).optional(),
   status: z.enum(["pending", "approved", "rejected", "cancelled", "completed"]).optional(),
   categoryId: categoryIdSchema.optional(),
 }).strict();
@@ -120,4 +120,11 @@ export const parseAssetRequestCancellation = (input = {}) => parse(cancellationS
 const completionSchema = z.object({
   assetId: z.string().regex(/^[a-f\d]{24}$/i, "Enter a valid asset ID"),
 }).strict();
-export const parseAssetRequestCompletion = input => parse(completionSchema, input, "Invalid request completion");
+export const parseAssetRequestCompletion = (input, type = "new") => parse(
+  type === "repair" ? cancellationSchema : completionSchema,
+  type === "repair" && input === undefined ? {} : input,
+  "Invalid request completion",
+);
+
+const repairInputSchema = z.object({ type: z.literal("repair"), description: requestTextSchema }).strict();
+export const parseAssetRepairInput = input => parse(repairInputSchema, input, "Invalid repair request");

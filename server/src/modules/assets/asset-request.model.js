@@ -8,7 +8,7 @@ const requestSchema = new mongoose.Schema(
       required: true,
       immutable: true,
     },
-    type: { type: String, enum: ["new"], required: true, immutable: true },
+    type: { type: String, enum: ["new", "repair"], required: true, immutable: true },
     categoryId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "AssetCategory",
@@ -30,8 +30,10 @@ const requestSchema = new mongoose.Schema(
     decidedAt: { type: Date, default: null },
     remark: { type: String, trim: true, maxlength: 1000, default: null },
     cancelledAt: { type: Date, default: null },
-    assetId: { type: mongoose.Schema.Types.ObjectId, ref: "Asset", default: null },
-    assignmentId: { type: mongoose.Schema.Types.ObjectId, ref: "AssetAssignment", default: null },
+    assetId: { type: mongoose.Schema.Types.ObjectId, ref: "Asset", default: null,
+      required: function () { return this.type === "repair"; } },
+    assignmentId: { type: mongoose.Schema.Types.ObjectId, ref: "AssetAssignment", default: null,
+      required: function () { return this.type === "repair"; } },
     completedBy: { type: mongoose.Schema.Types.ObjectId, ref: "Employee", default: null },
     completedAt: { type: Date, default: null },
   },
@@ -52,5 +54,15 @@ requestSchema.index(
 );
 requestSchema.index({ employeeId: 1, createdAt: -1, _id: -1 });
 requestSchema.index({ status: 1, createdAt: -1, _id: -1 });
+
+// One shared slot covers repairs and future returns; approval does not release it.
+requestSchema.index({ assetId: 1 }, {
+  unique: true,
+  name: "one_open_service_request_per_asset",
+  partialFilterExpression: {
+    type: { $in: ["repair", "return"] },
+    status: { $in: ["pending", "approved"] },
+  },
+});
 
 export const AssetRequest = mongoose.model("AssetRequest", requestSchema);
