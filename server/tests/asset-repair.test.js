@@ -10,9 +10,9 @@ import { AssetCategory } from "../src/modules/assets/asset-category.model.js";
 import { Employee } from "../src/modules/employees/employee.model.js";
 import { AuthSession } from "../src/modules/auth/auth.model.js";
 import { issueSessionTokens } from "../src/modules/auth/auth.session.js";
-import { parseAssetRepairInput, parseAssetRequestCompletion, parseAssetRequestQuery } from "../src/modules/assets/asset.validation.js";
+import { parseAssignedAssetRequestInput, parseAssetRequestCompletion, parseAssetRequestQuery } from "../src/modules/assets/asset.validation.js";
 import {
-  createAssetRepairRequest, completeAssetRequest, listOwnAssetRequests, listAssetRequests, cancelAssetRequest, decideAssetRequest,
+  createAssignedAssetRequest, completeAssetRequest, listOwnAssetRequests, listAssetRequests, cancelAssetRequest, decideAssetRequest,
 } from "../src/modules/assets/asset.service.js";
 import app from "../src/app.js";
 
@@ -44,6 +44,7 @@ function query(value) {
 
 function setup(t, actor = employee) {
   t.mock.method(Employee, "findById", () => query(actor));
+  t.mock.method(AssetRequest, "findOne", () => query(row));
   t.mock.method(Employee, "findOneAndUpdate", (filter, update, options) => {
     assert.deepEqual(filter, { _id: employeeId });
     assert.deepEqual(update, { $inc: { __v: 1 } });
@@ -72,11 +73,11 @@ function setup(t, actor = employee) {
 }
 
 test("repair input and stored-type completion validation reject forged references, uploads and return", () => {
-  assert.equal(parseAssetRepairInput(input).description, input.description.trim());
-  assert.equal(parseAssetRepairInput({ ...input, description: "x".repeat(1000) }).description.length, 1000);
-  for (const changes of [{ type: "return" }, { type: "new" }, { description: " " }, { description: "x".repeat(1001) },
+  assert.equal(parseAssignedAssetRequestInput(input).description, input.description.trim());
+  assert.equal(parseAssignedAssetRequestInput({ ...input, description: "x".repeat(1000) }).description.length, 1000);
+  for (const changes of [{ type: "unknown" }, { type: "new" }, { description: " " }, { description: "x".repeat(1001) },
     { assetId }, { assignmentId }, { employeeId }, { categoryId }, { status: "approved" }, { photos: [] }]) {
-    assert.throws(() => parseAssetRepairInput({ ...input, ...changes }), status(400));
+    assert.throws(() => parseAssignedAssetRequestInput({ ...input, ...changes }), status(400));
   }
   assert.deepEqual(parseAssetRequestCompletion(undefined, "repair"), {});
   assert.deepEqual(parseAssetRequestCompletion({}, "repair"), {});
@@ -85,7 +86,7 @@ test("repair input and stored-type completion validation reject forged reference
   }
   assert.throws(() => parseAssetRequestCompletion({}, "new"), status(400));
   assert.equal(parseAssetRequestQuery({ type: "repair" }).type, "repair");
-  assert.throws(() => parseAssetRequestQuery({ type: "return" }), status(400));
+  assert.equal(parseAssetRequestQuery({ type: "return" }).type, "return");
 });
 
 test("repair model requires captured references while new requests remain nullable and index scopes differ", async () => {
@@ -94,7 +95,7 @@ test("repair model requires captured references while new requests remain nullab
     await assert.rejects(new AssetRequest({ ...row, [key]: null }).validate());
   }
   await new AssetRequest({ ...row, type: "new", assetId: null, assignmentId: null }).validate();
-  await assert.rejects(new AssetRequest({ ...row, type: "return" }).validate());
+  await new AssetRequest({ ...row, type: "return" }).validate();
   const indexes = AssetRequest.schema.indexes();
   const service = indexes.find(([, options]) => options.name === "one_open_service_request_per_asset");
   assert.deepEqual(service[0], { assetId: 1 });
@@ -107,7 +108,7 @@ test("repair model requires captured references while new requests remain nullab
 test("repair submission captures current owner, category and assignment without issuing anything", async t => {
   const { guard, create } = setup(t);
   t.mock.method(AssetAssignment, "create", () => { throw new Error("A repair must not issue another assignment"); });
-  const result = await createAssetRepairRequest({ actorId: employeeId, assetId, input });
+  const result = await createAssignedAssetRequest({ actorId: employeeId, assetId, input });
   assert.deepEqual(guard.mock.calls[0].arguments[0], { _id: assetId, currentAssignmentId: { $ne: null } });
   assert.deepEqual(create.mock.calls[0].arguments[0], [{ type: "repair", description: input.description.trim(),
     employeeId, assetId, assignmentId, categoryId, status: "pending" }]);
@@ -120,12 +121,12 @@ test("repair submission captures current owner, category and assignment without 
 test("unassigned, foreign and inconsistent ownership fail without storing a repair", async t => {
   const { guard, assignmentRead, create } = setup(t);
   guard.mock.mockImplementation(() => query(null));
-  await assert.rejects(createAssetRepairRequest({ actorId: employeeId, assetId, input }), status(404));
+  await assert.rejects(createAssignedAssetRequest({ actorId: employeeId, assetId, input }), status(404));
   guard.mock.mockImplementation(() => query(asset));
   for (const [record, expected] of [[null, 409], [{ ...assignment, employeeId: adminId }, 404],
     [{ ...assignment, assetId: categoryId }, 409], [{ ...assignment, returnedAt: new Date() }, 409]]) {
     assignmentRead.mock.mockImplementation(() => query(record));
-    await assert.rejects(createAssetRepairRequest({ actorId: employeeId, assetId, input }), status(expected));
+    await assert.rejects(createAssignedAssetRequest({ actorId: employeeId, assetId, input }), status(expected));
   }
   assert.equal(create.mock.callCount(), 0);
 });
@@ -134,29 +135,29 @@ test("repair submission denies stored ineligible accounts, invalid IDs and unusa
   const { transaction } = setup(t);
   for (const [record, expected] of [[null, 404], [admin, 403], [{ ...employee, status: "disabled" }, 403]]) {
     t.mock.method(Employee, "findById", () => query(record));
-    await assert.rejects(createAssetRepairRequest({ actorId: employeeId, assetId, input }), status(expected));
+    await assert.rejects(createAssignedAssetRequest({ actorId: employeeId, assetId, input }), status(expected));
   }
   t.mock.method(Employee, "findById", () => query(employee));
-  await assert.rejects(createAssetRepairRequest({ actorId: employeeId, assetId: "bad", input }), status(400));
+  await assert.rejects(createAssignedAssetRequest({ actorId: employeeId, assetId: "bad", input }), status(400));
   t.mock.method(AssetRequest, "init", async () => { throw duplicate(); });
-  await assert.rejects(createAssetRepairRequest({ actorId: employeeId, assetId, input }), status(503));
+  await assert.rejects(createAssignedAssetRequest({ actorId: employeeId, assetId, input }), status(503));
   assert.equal(transaction.mock.callCount(), 0);
 });
 
 test("duplicate repair inserts map to conflicts and write failures escape for rollback", async t => {
   const { create } = setup(t);
   create.mock.mockImplementation(async () => { throw duplicate(); });
-  await assert.rejects(createAssetRepairRequest({ actorId: employeeId, assetId, input }), status(409));
+  await assert.rejects(createAssignedAssetRequest({ actorId: employeeId, assetId, input }), status(409));
   const failure = new Error("Controlled repair insertion failure");
   create.mock.mockImplementation(async () => { throw failure; });
-  await assert.rejects(createAssetRepairRequest({ actorId: employeeId, assetId, input }), error => error === failure);
+  await assert.rejects(createAssignedAssetRequest({ actorId: employeeId, assetId, input }), error => error === failure);
 });
 
 test("default own/Admin lists include new and repair, with explicit type filters preserved", async t => {
   setup(t);
   const rows = [{ ...row, type: "new", assetId: null, assignmentId: null }, row];
   const find = t.mock.method(AssetRequest, "find", filter => {
-    assert.deepEqual(filter.type, { $in: ["new", "repair"] }); return query(rows);
+    assert.deepEqual(filter.type, { $in: ["new", "repair", "return"] }); return query(rows);
   });
   t.mock.method(AssetRequest, "countDocuments", async () => 2);
   t.mock.method(AssetCategory, "find", () => query([category]));
@@ -173,7 +174,7 @@ test("default own/Admin lists include new and repair, with explicit type filters
 test("shared cancellation and decisions support repair while keeping ownership and Pending checks", async t => {
   const { finish } = setup(t);
   finish.mock.mockImplementation((filter, update) => {
-    assert.deepEqual(filter.type, { $in: ["new", "repair"] });
+    assert.deepEqual(filter.type, { $in: ["new", "repair", "return"] });
     assert.equal(filter.status, "pending");
     if (update.$set.status === "cancelled") assert.equal(filter.employeeId, employeeId);
     return query({ ...row, ...update.$set });
@@ -247,7 +248,7 @@ test("repair submission/completion routes use real JWT access, origin protection
   assert.equal((await check(`/${assetId}/requests`, "POST", input, 201)).data.type, "repair");
   await check(`/${assetId}/requests`, "POST", input, 401, {});
   await check(`/${assetId}/requests`, "POST", input, 403, { Cookie: cookie, Origin: "https://wrong.example" });
-  await check(`/${assetId}/requests`, "POST", { ...input, type: "return" }, 400);
+  await check(`/${assetId}/requests`, "POST", { ...input, type: "unknown" }, 400);
   await check(`/requests/${requestId}/complete`, "PATCH", {}, 403);
   current.role = "admin";
   await check(`/${assetId}/requests`, "POST", input, 403);

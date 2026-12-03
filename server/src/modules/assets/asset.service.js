@@ -19,7 +19,7 @@ import {
   parseAssetRequestDecision,
   parseAssetRequestCancellation,
   parseAssetRequestCompletion,
-  parseAssetRepairInput,
+  parseAssignedAssetRequestInput,
 } from "./asset.validation.js";
 import { AppError } from "../../utils/AppError.js";
 
@@ -387,7 +387,7 @@ const checkEmployeeAccount = async actorId => {
   if (actor.role !== "employee") throw new AppError("Employee access required", 403);
 };
 
-const supportedRequestTypes = ["new", "repair"];
+const supportedRequestTypes = ["new", "repair", "return"];
 
 const ensureRequestIndexes = async () => {
   try {
@@ -491,11 +491,22 @@ const requestWithCategory = async (request, session) => {
   return toRequestResponse(request, category);
 };
 
+const getPendingRequestCategory = async filter => {
+  const pending = await AssetRequest.findOne({ ...filter, status: "pending" }).select("categoryId").lean();
+  if (!pending) {
+    if (!await AssetRequest.exists(filter)) throw new AppError("Equipment request not found", 404);
+    throw new AppError("Only Pending requests can be changed", 409);
+  }
+  // Read response labels before saving: a failed lookup must not leave a saved decision/cancellation.
+  return AssetCategory.findById(pending.categoryId).select("name isActive").lean();
+};
+
 export const cancelAssetRequest = async ({ actorId, requestId, input }) => {
   await checkEmployeeAccount(actorId);
   if (!mongoose.isObjectIdOrHexString(requestId)) throw new AppError("Invalid request ID", 400);
   parseAssetRequestCancellation(input);
   const ownerFilter = { _id: requestId, employeeId: actorId, type: { $in: supportedRequestTypes } };
+  const category = await getPendingRequestCategory(ownerFilter);
   // Cancellation and Admin decisions compete on the same Pending state.
   const request = await AssetRequest.findOneAndUpdate(
     { ...ownerFilter, status: "pending" }, { $set: { status: "cancelled", cancelledAt: new Date() } },
@@ -505,7 +516,7 @@ export const cancelAssetRequest = async ({ actorId, requestId, input }) => {
     if (!await AssetRequest.exists(ownerFilter)) throw new AppError("Equipment request not found", 404);
     throw new AppError("Only Pending requests can be cancelled", 409);
   }
-  return requestWithCategory(request);
+  return toRequestResponse(request, category);
 };
 
 export const decideAssetRequest = async ({ actorId, requestId, input }) => {
@@ -513,6 +524,7 @@ export const decideAssetRequest = async ({ actorId, requestId, input }) => {
   if (!mongoose.isObjectIdOrHexString(requestId)) throw new AppError("Invalid request ID", 400);
   const { decision, remark } = parseAssetRequestDecision(input);
   const filter = { _id: requestId, type: { $in: supportedRequestTypes } };
+  const category = await getPendingRequestCategory(filter);
   const request = await AssetRequest.findOneAndUpdate(
     { ...filter, status: "pending" },
     { $set: { status: decision, remark: remark ?? null, decidedBy: actorId, decidedAt: new Date() } },
@@ -523,7 +535,7 @@ export const decideAssetRequest = async ({ actorId, requestId, input }) => {
     throw new AppError("Only Pending requests can be decided", 409);
   }
   // Approval is not issuance: leave inventory and assignments untouched until fulfillment.
-  return requestWithCategory(request);
+  return toRequestResponse(request, category);
 };
 
 export const completeAssetRequest = async ({ actorId, requestId, input }) => {
@@ -547,14 +559,28 @@ export const completeAssetRequest = async ({ actorId, requestId, input }) => {
         completion = { assetId: issued._id, assignmentId: issued.currentAssignmentId, completedAt: issued.assignment.assignedAt };
       } else {
         if (!mongoose.isObjectIdOrHexString(request.assetId) || !mongoose.isObjectIdOrHexString(request.assignmentId)) {
-          throw new AppError("Repair request is missing its captured assignment", 409);
+          throw new AppError("Equipment request is missing its captured assignment", 409);
         }
         await guardEmployee(request.employeeId, session);
-        await guardRepairAssignment({ assetId: request.assetId, employeeId: request.employeeId,
+        await guardCurrentAssignment({ assetId: request.assetId, employeeId: request.employeeId,
           assignmentId: request.assignmentId, session });
         completion = { completedAt: new Date() };
+        if (request.type === "return") {
+          const closed = await AssetAssignment.findOneAndUpdate(
+            { _id: request.assignmentId, assetId: request.assetId, employeeId: request.employeeId, returnedAt: null },
+            { $set: { returnedBy: actorId, returnedAt: completion.completedAt } },
+            { returnDocument: "after", runValidators: true, session },
+          ).select("_id").lean();
+          if (!closed) throw new AppError("The captured assignment is no longer open", 409);
+          const released = await Asset.findOneAndUpdate(
+            { _id: request.assetId, currentAssignmentId: request.assignmentId },
+            { $set: { currentAssignmentId: null } },
+            { returnDocument: "after", runValidators: true, session },
+          ).select("_id").lean();
+          if (!released) throw new AppError("The captured assignment is no longer current", 409);
+        }
       }
-      // Claiming equipment and closing this request must commit together, even across competing choices.
+      // Issuance, repair guards or physical receipt must commit with request completion.
       const completed = await AssetRequest.findOneAndUpdate(
         { _id: requestId, type: request.type, status: "approved" },
         { $set: { status: "completed", ...completion, completedBy: actorId } },
@@ -569,7 +595,7 @@ export const completeAssetRequest = async ({ actorId, requestId, input }) => {
   }
 };
 
-const guardRepairAssignment = async ({ assetId, employeeId, assignmentId, session }) => {
+const guardCurrentAssignment = async ({ assetId, employeeId, assignmentId, session }) => {
   const submitting = assignmentId === undefined;
   // A real write serializes submission/completion with later receipt and reassignment.
   const asset = await Asset.findOneAndUpdate(
@@ -589,16 +615,16 @@ const guardRepairAssignment = async ({ assetId, employeeId, assignmentId, sessio
   return asset;
 };
 
-export const createAssetRepairRequest = async ({ actorId, assetId, input }) => {
+export const createAssignedAssetRequest = async ({ actorId, assetId, input }) => {
   await checkEmployeeAccount(actorId);
   if (!mongoose.isObjectIdOrHexString(assetId)) throw new AppError("Invalid asset ID", 400);
-  const data = parseAssetRepairInput(input);
+  const data = parseAssignedAssetRequestInput(input);
   await ensureAssignmentIndexes();
   await ensureRequestIndexes();
   try {
     return await mongoose.connection.transaction(async session => {
       await guardEmployee(actorId, session);
-      const asset = await guardRepairAssignment({ assetId, employeeId: actorId, session });
+      const asset = await guardCurrentAssignment({ assetId, employeeId: actorId, session });
       const [request] = await AssetRequest.create([{
         ...data, employeeId: actorId, assetId: asset._id, assignmentId: asset.currentAssignmentId,
         categoryId: asset.categoryId, status: "pending",

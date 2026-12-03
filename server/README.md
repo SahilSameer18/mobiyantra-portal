@@ -131,9 +131,9 @@ Import feature routers in `src/app.js` and mount them on `apiRouter`. The router
 
 ## Current stage
 
-Implemented: health check, automatic organization lookup initialization, public signup, Admin registration approval, active-account login, current session lookup, refresh, logout, password recovery, eight Leave APIs, four Holiday APIs, and three Assets category APIs.
+Implemented: health check, automatic organization lookup initialization, public signup, Admin registration approval, active-account login, current session lookup, refresh, logout, password recovery, eight Leave APIs, four Holiday APIs, and fifteen Assets APIs.
 
-Assets Phase 1: `GET /api/assets/categories` lists active categories for Employees/Admins with `page`/`limit` pagination; Admin may request `includeInactive=true`. `POST /api/assets/categories` accepts `{ name }`; `PATCH /api/assets/categories/:id` accepts name and/or Boolean `isActive`. Writes are Admin-only. Names are normalized, limited to 100 characters and unique ignoring capitalization, including inactive categories. Category deactivation preserves the record; there is no DELETE. The router uses the same real Auth, origin and no-cache protection as Leave/Holidays. Inventory, assignment and equipment requests remain unimplemented.
+Assets supports categories, inventory, direct assignments, additional-equipment requests, repair and confirmed returns. It uses real Auth cookies, trusted mutation Origin checks and `Cache-Control: no-store`. See [Assets API](#assets-api) below. File uploads/photos, notifications and forced recovery from disabled/departed holders are outside this backend scope.
 
 Leave and Holidays are mounted at `/api/leave` and `/api/holidays`. Both use the real `authenticate` middleware before module permission/ownership checks, and responses use `Cache-Control: no-store`. POST/PATCH/DELETE requests use the same trusted-origin check as Auth. Non-browser clients such as Postman can omit Origin and browser fetch-metadata headers.
 
@@ -141,7 +141,39 @@ To use them, log in at `POST /api/auth/login` and retain the `hrms_session` cook
 
 Automated integration tests use the main app, login-issued cookies and real JWT/session validation with simulated database calls. Real-account Postman/Atlas checks and MongoDB concurrency still need verification after this integration.
 
-Pending: employee profile and directory, Admin organization maintenance, attendance and corrections, shared Leave consumer exports, dashboard, calendar, reports, assets, payslips, notifications, file storage and scheduled jobs. Leave attachments remain deferred.
+Pending: employee profile and directory, Admin organization maintenance, attendance and corrections, shared Leave consumer exports, dashboard, calendar, reports, payslips, notifications, file storage and scheduled jobs. Leave attachments and asset photos remain deferred.
+
+## Assets API
+
+All paths below are relative to `/api/assets`. Employee self-service requires an active Employee account; Admin accounts use Admin operations. Bodies/queries reject unsupported fields. Services also check stored account state and ownership; never submit an actor ID to impersonate a caller.
+
+| Method | Path | Access | Body / purpose |
+|---|---|---|---|
+| GET | `/categories` | Employee/Admin | Active categories; Admin-only `includeInactive=true` |
+| POST | `/categories` | Admin | `{ name }` |
+| PATCH | `/categories/:id` | Admin | `{ name?, isActive? }`, at least one field |
+| POST | `/` | Admin | `{ name, categoryId, serialNumber? }` |
+| GET | `/` | Admin | Inventory search/filter/pagination |
+| PATCH | `/:id` | Admin | `{ name?, categoryId?, serialNumber? }`, at least one field |
+| POST | `/:id/assignments` | Admin | `{ employeeId }`, available equipment only |
+| GET | `/me` | Employee | Own current equipment |
+| POST | `/requests` | Employee | `{ categoryId, description }`, one new item |
+| GET | `/requests/me` | Employee | Own request history |
+| GET | `/requests` | Admin | Request review list |
+| PATCH | `/requests/:id/cancel` | Employee owner | No body or `{}`, Pending only |
+| PATCH | `/requests/:id/decision` | Admin | `{ decision: "approved" or "rejected", remark? }`, Pending only |
+| PATCH | `/requests/:id/complete` | Admin | Approved only; stored-type body below |
+| POST | `/:id/requests` | Current Employee holder | `{ type: "repair" or "return", description }` |
+
+Completion bodies: new equipment `{ "assetId": "<available matching asset ID>" }`; repair no body or `{}`; physical return receipt `{ "received": true }`. False/missing/string receipt confirmation is invalid. Approval does not reserve or assign equipment. Repair completion preserves the holder; return completion atomically closes the captured assignment, releases the item and preserves history. Reissue creates a new assignment. MongoDB transaction support is required; there is no partial-success fallback.
+
+Lists use `page=1`, `limit=20` (maximum 100). Inventory supports literal case-insensitive `search` over name/tag/serial, `categoryId`, `assignmentStatus=available|assigned`, and current-holder `employeeId`; available plus employee filter is invalid. Request lists support `type=new|repair|return`, status and category; Admin may additionally filter employee. An omitted request type includes all three. Own-equipment queries accept only page/limit.
+
+Category names are whitespace-normalized, maximum 100 characters and unique ignoring case, including inactive records. Asset names are normalized, maximum 200; optional serial is trimmed, maximum 200, nullable and not globally unique. Tags are server-generated immutable `AST-000001` sequences with a unique index; failed insertions may leave gaps. New category selections must be active, while existing request/assignment references remain readable after deactivation. Description and supplied remarks are trimmed, nonblank and maximum 1,000; rejection requires a remark. Serial `null` clears it on metadata PATCH.
+
+One Pending/Approved new request per employee/category and one Pending/Approved repair-or-return request per asset are enforced by database indexes. Conditional state updates and transaction guards prevent repeated effects or two current holders. Completed history retains original asset/assignment links. Private account fields and `__v` are excluded from responses.
+
+Responses use `{ success, message, data }`, plus pagination for lists. Invalid input is `400`, missing login `401`, denied roles/account state `403`, missing or private foreign records `404`, state/ownership/duplicate conflicts `409`, and unusable required indexes `503`; unexpected failures remain errors. Decisions/cancellations read category labels before saving, so a failed label read cannot save a change and then fail its response. Network loss around a database write can still make acknowledgement uncertain; check history before repeating an action. Existing transactions/conditional updates prevent duplicate side effects.
 
 Shared interfaces and assignments are documented in `../docs/backend-contracts.md` and `../docs/backend-assignments.md`. The current root `.gitignore` does not exclude `docs/`; include intended handoff documents in a reviewed commit before teammates clone.
 

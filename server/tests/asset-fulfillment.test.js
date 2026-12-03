@@ -103,7 +103,7 @@ test("missing, non-Approved and unimplemented request types do not claim equipme
   read.mock.mockImplementation(() => query(null));
   await assert.rejects(completeAssetRequest({ actorId, requestId, input: { assetId } }), status(404));
   for (const change of [{ status: "pending" }, { status: "rejected" }, { status: "cancelled" },
-    { status: "completed" }, { type: "return" }]) {
+    { status: "completed" }, { type: "unknown" }]) {
     read.mock.mockImplementation(() => query({ ...request, ...change }));
     await assert.rejects(completeAssetRequest({ actorId, requestId, input: { assetId } }), status(409));
   }

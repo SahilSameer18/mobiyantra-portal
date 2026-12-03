@@ -42,6 +42,7 @@ function query(value) {
 
 function setup(t, actor = employee) {
   t.mock.method(Employee, "findById", () => query(actor));
+  t.mock.method(AssetRequest, "findOne", () => query(row));
   t.mock.method(Employee, "findOneAndUpdate", (filter, update, options) => {
     assert.deepEqual(filter, { _id: employeeId });
     assert.deepEqual(update, { $inc: { __v: 1 } });
@@ -73,7 +74,7 @@ test("request queries enforce privacy, known type/status, safe pagination and st
   assert.equal(parseAssetRequestQuery({ employeeId, status: "approved", type: "new" }, true).employeeId, employeeId);
   assert.equal(parseAssetRequestQuery({ status: "completed" }).status, "completed");
   assert.equal(parseAssetRequestQuery({ type: "repair" }).type, "repair");
-  for (const filters of [{ employeeId }, { type: "return" }, { status: "unknown" },
+  for (const filters of [{ employeeId }, { type: "unknown" }, { status: "unknown" },
     { page: "0" }, { limit: "101" }, { page: "9007199254740991" }, { categoryId: "bad" },
     { status: ["pending"] }, { categoryId: { $ne: null } }, { search: "Monitor" }]) {
     assert.throws(() => parseAssetRequestQuery(filters), status(400));
@@ -158,7 +159,7 @@ test("duplicate requests map to conflict; unusable index stops writes and other 
 test("request lists scope employees, filter Admin results and project minimal safe labels", async t => {
   setup(t);
   const find = t.mock.method(AssetRequest, "find", filter => {
-    assert.deepEqual(filter, { type: { $in: ["new", "repair"] }, employeeId }); return query([row]);
+    assert.deepEqual(filter, { type: { $in: ["new", "repair", "return"] }, employeeId }); return query([row]);
   });
   t.mock.method(AssetRequest, "countDocuments", async () => 1);
   t.mock.method(AssetCategory, "find", () => query([{ ...category, isActive: false, privateField: "secret" }]));
@@ -170,7 +171,7 @@ test("request lists scope employees, filter Admin results and project minimal sa
   assert.ok(!JSON.stringify(own).includes("secret"));
   t.mock.method(Employee, "findById", () => query(admin));
   find.mock.mockImplementation(filter => {
-    assert.deepEqual(filter, { type: { $in: ["new", "repair"] }, status: "pending", categoryId, employeeId });
+    assert.deepEqual(filter, { type: { $in: ["new", "repair", "return"] }, status: "pending", categoryId, employeeId });
     const result = query([row]);
     result.sort = sort => { assert.deepEqual(sort, { createdAt: -1, _id: -1 }); return result; };
     result.skip = offset => { assert.equal(offset, 5); return result; };
@@ -205,7 +206,7 @@ test("cancellation condition includes owner and Pending state and preserves requ
   setup(t);
   t.mock.method(AssetCategory, "findById", () => query({ ...category, isActive: false }));
   t.mock.method(AssetRequest, "findOneAndUpdate", (filter, update, options) => {
-    assert.deepEqual(filter, { _id: requestId, employeeId, type: { $in: ["new", "repair"] }, status: "pending" });
+    assert.deepEqual(filter, { _id: requestId, employeeId, type: { $in: ["new", "repair", "return"] }, status: "pending" });
     assert.equal(update.$set.status, "cancelled");
     assert.ok(update.$set.cancelledAt instanceof Date);
     assert.equal(options.runValidators, true);
@@ -222,7 +223,7 @@ test("cancellation hides other owners and rejects missing, repeated or decided r
   setup(t);
   t.mock.method(AssetRequest, "findOneAndUpdate", () => query(null));
   t.mock.method(AssetRequest, "exists", filter => {
-    assert.deepEqual(filter, { _id: requestId, employeeId, type: { $in: ["new", "repair"] } }); return query(null);
+    assert.deepEqual(filter, { _id: requestId, employeeId, type: { $in: ["new", "repair", "return"] } }); return query(null);
   });
   await assert.rejects(cancelAssetRequest({ actorId: employeeId, requestId }), status(404));
   t.mock.method(AssetRequest, "exists", () => query({ _id: requestId }));
@@ -238,7 +239,7 @@ test("Admin decisions store server actor/time atomically and never issue or rese
   }
   t.mock.method(AssetCategory, "findById", () => query({ ...category, isActive: false }));
   t.mock.method(AssetRequest, "findOneAndUpdate", (filter, update, options) => {
-    assert.deepEqual(filter, { _id: requestId, type: { $in: ["new", "repair"] }, status: "pending" });
+    assert.deepEqual(filter, { _id: requestId, type: { $in: ["new", "repair", "return"] }, status: "pending" });
     assert.equal(update.$set.decidedBy, adminId);
     assert.ok(update.$set.decidedAt instanceof Date);
     assert.equal(options.returnDocument, "after");
@@ -323,4 +324,54 @@ test("five request routes use real JWT middleware, correct roles, safe lists and
   for (const [method, path, body] of adminActions) await check(method, path, body, 200);
   current.status = "disabled";
   await check("GET", "/requests", null, 403);
+});
+
+test("failed response-label reads cannot save an Admin decision or employee cancellation", async t => {
+  setup(t, admin);
+  const write = t.mock.method(AssetRequest, "findOneAndUpdate", () => { throw new Error("Must not mutate after failed category read"); });
+  const failure = new Error("Controlled category lookup failure");
+  t.mock.method(AssetCategory, "findById", () => { throw failure; });
+  await assert.rejects(decideAssetRequest({ actorId: adminId, requestId, input: { decision: "approved" } }), error => error === failure);
+  t.mock.method(Employee, "findById", () => query(employee));
+  await assert.rejects(cancelAssetRequest({ actorId: employeeId, requestId }), error => error === failure);
+  assert.equal(write.mock.callCount(), 0);
+});
+
+test("pre-write Pending lookup preserves private missing-record and state-conflict responses", async t => {
+  setup(t);
+  t.mock.method(AssetRequest, "findOne", filter => {
+    assert.equal(filter.employeeId, employeeId);
+    assert.equal(filter.status, "pending"); return query(null);
+  });
+  const write = t.mock.method(AssetRequest, "findOneAndUpdate", () => { throw new Error("No Pending request to change"); });
+  const exists = t.mock.method(AssetRequest, "exists", () => query(null));
+  await assert.rejects(cancelAssetRequest({ actorId: employeeId, requestId }), status(404));
+  exists.mock.mockImplementation(() => query({ _id: requestId }));
+  await assert.rejects(cancelAssetRequest({ actorId: employeeId, requestId }), status(409));
+  assert.equal(write.mock.callCount(), 0);
+});
+
+test("Pending pre-read does not remove the final conditional update against competing decisions", async t => {
+  setup(t, admin);
+  const labels = t.mock.method(AssetCategory, "findById", () => query(category));
+  t.mock.method(AssetRequest, "findOneAndUpdate", filter => {
+    assert.equal(filter.status, "pending"); return query(null);
+  });
+  t.mock.method(AssetRequest, "exists", () => query({ _id: requestId }));
+  await assert.rejects(decideAssetRequest({ actorId: adminId, requestId, input: { decision: "approved" } }), status(409));
+  assert.equal(labels.mock.callCount(), 1);
+});
+
+test("successful decisions perform no further category reads after saving", async t => {
+  setup(t, admin);
+  let saved = false;
+  const labels = t.mock.method(AssetCategory, "findById", () => {
+    assert.equal(saved, false); return query(category);
+  });
+  t.mock.method(AssetRequest, "findOneAndUpdate", (filter, update) => {
+    saved = true; return query({ ...row, ...update.$set });
+  });
+  const result = await decideAssetRequest({ actorId: adminId, requestId, input: { decision: "approved" } });
+  assert.equal(result.status, "approved");
+  assert.equal(labels.mock.callCount(), 1);
 });
