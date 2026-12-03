@@ -30,6 +30,30 @@ Edit your local `.env`:
 
 For Atlas, configure a database user and network access for the machine running the server. Keep real credentials in `.env`, which is ignored by Git. Commit only placeholder settings in `.env.example`.
 
+## Private file storage setup
+
+Cloudinary configuration is available; module upload/download APIs are not implemented yet. Set `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY` and `CLOUDINARY_API_SECRET` together in local `server/.env`. With all three absent/blank, existing modules still start; partial configuration fails without printing values. Use a dedicated Media Library User application key, not a shared Root/Master Admin key. The official `cloudinary` SDK handles provider signing.
+
+Objects are intended for `portal/<NODE_ENV>` folders. A restricted key needs folder permissions: Cloudinary currently assigns API-key folder roles through its Admin API, not the Console. For this one-time step only, supply a separate administrative key as `CLOUDINARY_SETUP_API_KEY` and `CLOUDINARY_SETUP_API_SECRET` locally, then run from the project root:
+
+```powershell
+node server/scripts/setup-storage-folder.js --grant-folder-access
+```
+
+The setup tool creates/finds only `portal/<NODE_ENV>` and grants the application key the folder Manager role, needed for upload/read and later file deletion. It does not grant global Master Admin or delete data. Remove the two setup variables afterward; never put them in deployment configuration. The runtime client only uses the three regular settings. Setup success must still be verified on the actual account.
+
+On free Cloudinary environments, enable **Allow delivery of PDF and ZIP files** under Security if required. Enabling PDF delivery alone is not access control. The intended application design uses protected objects and backend-authorized reads; no permanent public payslip URLs. See [Cloudinary access controls](https://cloudinary.com/documentation/control_access_to_media) and [API-key folder permissions](https://cloudinary.com/documentation/permissions_assign_roles_api#assign_folder_roles_via_the_admin_api).
+
+Explicit live verification (creates and retains up to two tiny fictional files, never connects to MongoDB):
+
+```powershell
+node server/scripts/verify-storage.js --upload-test-files
+```
+
+It checks protected PNG/raw-PDF byte delivery, unsigned original/public-path denial, and unsigned image-transform denial. Reports never include secrets or signed URLs. The probe is not a generic file-upload API or the final storage helpers. A failed probe is not live acceptance; retain its output to locate any created objects before an authorized cleanup. Use `--run-id=<previous UUID>` only to retry the same fictional run with unchanged fixtures; overwriting remains disabled.
+
+Development verification, 3 December 2026: configuration tests, the folder-scoped grant and actual authenticated PNG/raw-PDF upload/read proof passed. Signed reads returned exact bytes and expected MIME; unsigned original/public paths and image transformation were denied. Temporary administrative setup settings were removed locally. This verifies the provider setup, not application file routes or module ownership checks, which are not built yet. Fictional proof files are retained; no database changes were made.
+
 ## Run
 
 From `server/`:

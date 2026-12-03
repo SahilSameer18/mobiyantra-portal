@@ -18,6 +18,18 @@ const envSchema = z.object({
   SMTP_USER: z.string().min(1).optional(),
   SMTP_PASSWORD: z.string().min(1).optional(),
   SMTP_FROM: z.email().optional(),
+  CLOUDINARY_CLOUD_NAME: z.preprocess(
+    (value) => typeof value === 'string' ? value.trim() || undefined : value,
+    z.string().regex(/^[a-zA-Z0-9_-]+$/).optional(),
+  ),
+  CLOUDINARY_API_KEY: z.preprocess(
+    (value) => typeof value === 'string' ? value.trim() || undefined : value,
+    z.string().regex(/^\d+$/).optional(),
+  ),
+  CLOUDINARY_API_SECRET: z.preprocess(
+    (value) => typeof value === 'string' ? value.trim() || undefined : value,
+    z.string().min(1).optional(),
+  ),
   MONGODB_URI: z.string().trim().regex(/^mongodb(?:\+srv)?:\/\/\S+$/),
   CLIENT_ORIGIN: z.string().trim().url().refine((value) => {
     try {
@@ -41,6 +53,14 @@ const envSchema = z.object({
   }
   if (Boolean(settings.SMTP_USER) !== Boolean(settings.SMTP_PASSWORD)) {
     context.addIssue({ code: 'custom', path: ['SMTP_USER', 'SMTP_PASSWORD'], message: 'Set both SMTP credentials' });
+  }
+  const storageFields = ['CLOUDINARY_CLOUD_NAME', 'CLOUDINARY_API_KEY', 'CLOUDINARY_API_SECRET'];
+  if (storageFields.some((field) => settings[field])) {
+    for (const field of storageFields) {
+      if (!settings[field]) {
+        context.addIssue({ code: 'custom', path: [field], message: 'Set all Cloudinary credentials' });
+      }
+    }
   }
 });
 
