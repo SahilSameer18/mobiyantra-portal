@@ -16,6 +16,13 @@ const employeeSchema = new mongoose.Schema(
       required: true,
       select: false,
     },
+    passwordVersion: { type: Number, default: 0, select: false },
+    isLoggedIn: { type: Boolean, default: false },
+    loginStatusSyncId: { type: mongoose.Schema.Types.ObjectId, select: false },
+    passwordReset: {
+      type: { tokenHash: String, issuedAt: Date, expiresAt: Date },
+      select: false,
+    },
     phone: { type: String, required: true, trim: true },
     // Request validation checks dates in YYYY-MM-DD format.
     dateOfBirth: { type: String, required: true },
@@ -59,6 +66,8 @@ const employeeSchema = new mongoose.Schema(
     timestamps: true,
   },
 );
+
+employeeSchema.index({ 'passwordReset.tokenHash': 1 }, { sparse: true });
 
 // Auth can read the hash with Employee.findOne(...).select('+passwordHash').
 // After selecting it, Auth must return only public fields in its response.

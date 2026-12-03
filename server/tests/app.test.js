@@ -131,3 +131,76 @@ test('health endpoint confirms the server is running', async () => {
     message: 'Server is running',
   });
 });
+
+test('signup runs request validation', async () => {
+  const response = await fetch(`${baseUrl}/api/auth/signup`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).message, 'Validation failed');
+});
+
+test('registration review endpoints require an authenticated session', async () => {
+  const list = await fetch(`${baseUrl}/api/employees/registrations`);
+  const review = await fetch(`${baseUrl}/api/employees/000000000000000000000002/approval`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ decision: 'approve' }),
+  });
+
+  for (const response of [list, review]) {
+    assert.equal(response.status, 401);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal((await response.json()).message, 'Authentication required');
+  }
+});
+
+test('login rejects invalid input and untrusted browser origins', async () => {
+  const url = `${baseUrl}/api/auth/login`;
+  const options = { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } };
+
+  const invalid = await fetch(url, options);
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.headers.get('set-cookie'), null);
+  assert.equal((await invalid.json()).message, 'Validation failed');
+
+  const untrusted = await fetch(url, {
+    ...options,
+    headers: { ...options.headers, Origin: 'https://unrelated.example' },
+  });
+  assert.equal(untrusted.status, 403);
+  assert.equal(untrusted.headers.get('set-cookie'), null);
+  await untrusted.arrayBuffer();
+});
+
+test('current account requires a session and logout clears invalid cookies', async () => {
+  const account = await fetch(`${baseUrl}/api/auth/me`);
+  assert.equal(account.status, 401);
+  await account.arrayBuffer();
+
+  const logout = await fetch(`${baseUrl}/api/auth/logout`, {
+    method: 'POST', headers: { Cookie: 'hrms_session=invalid' },
+  });
+  assert.equal(logout.status, 200);
+  assert.match(logout.headers.get('set-cookie'), /^hrms_session=; Path=\/api;/);
+  assert.match(logout.headers.get('set-cookie'), /hrms_refresh=; Path=\/api\/auth;/);
+  assert.equal((await logout.json()).success, true);
+});
+
+test('refresh requires a valid refresh cookie and a trusted browser origin', async () => {
+  const url = `${baseUrl}/api/auth/refresh`;
+  const missing = await fetch(url, { method: 'POST' });
+  assert.equal(missing.status, 401);
+  assert.equal(missing.headers.get('cache-control'), 'no-store');
+  assert.equal(missing.headers.get('set-cookie'), null);
+  await missing.arrayBuffer();
+
+  const crossSite = await fetch(url, {
+    method: 'POST', headers: { Origin: 'https://unrelated.example', 'Sec-Fetch-Site': 'cross-site' },
+  });
+  assert.equal(crossSite.status, 403);
+  assert.equal(crossSite.headers.get('set-cookie'), null);
+  await crossSite.arrayBuffer();
+});

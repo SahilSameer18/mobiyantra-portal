@@ -4,11 +4,12 @@ import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import { env } from './config/env.js';
 import { errorHandler, notFound } from './middlewares/errorHandler.js';
-
-// Import feature routers here once they are implemented.
-// Example: import { authRouter } from './modules/auth/auth.routes.js';
+import { authRouter } from './modules/auth/auth.routes.js';
+import { employeeRouter } from './modules/employees/employee.routes.js';
+import { organizationsRouter } from './modules/organizations/organizations.routes.js';
 
 const app = express();
+const apiRouter = express.Router();
 
 // Apply shared middleware before routes so every endpoint gets the same behavior.
 app.use(helmet());
@@ -19,18 +20,19 @@ app.use(cors({
 app.use(express.json());
 app.use(cookieParser());
 
-// Mount feature routers here
-// Example: app.use('/api/auth', authRouter);
-// Define individual endpoints inside each module's routes file.
+apiRouter.use('/auth', authRouter);
+apiRouter.use('/employees', employeeRouter);
+apiRouter.use('/organizations', organizationsRouter);
 
 // A simple endpoint to check that the server is responding.
-app.get('/api/health', (req, res) => {
+apiRouter.get('/health', (req, res) => {
   res.json({
     success: true,
     message: 'Server is running',
   });
 });
 
+app.use('/api', apiRouter);
 app.use(notFound);
 app.use(errorHandler);
 

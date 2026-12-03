@@ -17,7 +17,7 @@ Use the field names, types, and enum spellings in this document consistently dur
 |---|---|---|
 | Lead | `leave`, `reports`, `organizations`, `notifications` | Leave rules/balances, personal reports, organization records, shared infrastructure/integration; Notifications implemented last. |
 | Teammate A (stronger teammate) | `auth`, `attendance`, `dashboard`, `calendar` | Authentication, attendance/punching/automatic closing, dashboard and team calendar. |
-| Teammate B | `employees`, `assets`, `holidays`, `payslips` | Employee account model/profiles/approval, assets, holiday records, private payslips; uses A-owned Auth and Lead-owned storage helpers. |
+| Teammate B | `employees`, `assets`, `holidays`, `payslips` | Employee account model and profiles, assets, holiday records, and private payslips. Uses A-owned Auth and Lead-owned storage helpers. |
 
 The lead owns `server.js`, `src/app.js`, `src/config/`, shared error middleware, shared `src/utils/`, `.env.example`, and package/lock files initially. Teammates request changes to these files rather than editing them concurrently. Module-specific helpers stay inside their module. Teammate A owns new authentication/permission middleware files; agree their paths before creation. The lead integrates shared setup changes.
 
@@ -34,7 +34,7 @@ Notifications remain unfinished until that integration and scheduled execution a
 - Node.js, Express, Mongoose, MongoDB Atlas, JavaScript, ES modules.
 - JWT authentication through HttpOnly cookies; bcryptjs for password hashing.
 - Keep the existing installed packages. No new dependency is selected by this document.
-- API prefix: `/api` (user-selected; no version segment).
+- API prefix: `/api`.
 - Feature structure follows the existing `auth` module:
 
 ```text
@@ -63,11 +63,11 @@ Keep the Employee model in `employees/employee.model.js`, not a second employee 
 | `phone` | String, not a numeric field | Yes, own profile |
 | `dateOfBirth` | Date-only `YYYY-MM-DD`; no future dates | Yes, own profile |
 | `gender` | `male`, `female`, `other`; UI can display title case | Yes, own profile |
-| `joinDate` | Date-only `YYYY-MM-DD` | No employee update; approval-time verification required |
+| `joinDate` | Date-only `YYYY-MM-DD` | No employee update. Verify before using for accrual |
 | `company` | ObjectId reference to Company | Admin only after signup |
 | `department` | ObjectId reference to Department | Admin only after signup |
 | `designation` | ObjectId reference to Designation | Admin only after signup |
-| `role` | `employee` or `admin` | Never through employee signup/profile |
+| `role` | `employee` or `admin`. Public signup always sets `employee` on the server. | No |
 | `status` | See lifecycle below | Admin only |
 | `profilePhoto` | `null` or `{ storageKey, mimeType, sizeBytes }`; private storage identifier | Own image through validated upload API |
 | `createdAt`, `updatedAt` | Mongoose timestamps | No |
@@ -86,23 +86,24 @@ Keep the Employee model in `employees/employee.model.js`, not a second employee 
 
 Signup accepts `password` and `confirmPassword`; only the resulting hash is saved. Confirm password is never persisted. Use explicit allowed-field lists; never spread request bodies into Employee updates. Catch duplicate-email database errors as well as validating inputs.
 
-All ObjectId references must identify existing selectable records. All company/department/designation choices are reviewed with registration. Public organization lookups expose labels/IDs, not employee records.
+Signup accepts `phone` as a 10-digit string. The optional Role form value must be `employee` if submitted.
+
+All ObjectId references must identify existing selectable records. Signup validates the selected company, department, and designation. Public organization lookups expose labels/IDs, not employee records.
 
 ### Account lifecycle
 
-**Confirmed:** self-registration starts pending, and Admin approval is required for access.
+Public signup creates a pending employee account. Admins review registrations using `GET /api/employees/registrations` and `PATCH /api/employees/:id/approval`.
 
 **Working default enum:** `pending`, `active`, `rejected`, `disabled`.
 
 ```text
-Signup -> pending -> Admin approval -> active
-                 -> Admin rejection -> rejected
-Active -> Admin disables account -> disabled
+Signup -> pending -> Admin approves -> active -> login
+                  -> Admin rejects  -> rejected
 ```
 
 Only `active` accounts can access protected APIs. Reapplication, reactivation, rejection messages/reasons, and departing-employee handling still need policy decisions. The enum does not authorize implementing those unspecified transitions. Retain linked records; do not implement hard deletion as a shortcut.
 
-The first Admin is provisioned through a controlled setup script, never a public endpoint that accepts `role: admin`. Credentials remain outside committed files.
+The `admin:bootstrap` script provisions the first active Admin using the shared Employee model. Admins sign in through `POST /api/auth/login`. The approval routes use the shared `requireAdmin` guard.
 
 ## 4. Organization models — owned by the lead
 
@@ -125,7 +126,7 @@ Department `workingDays` uses ISO weekday numbers: Monday `1` through Sunday `7`
 
 - IT: `[1, 2, 3, 4, 5]`.
 - Other departments: `[1, 2, 3, 4, 5, 6]`.
-- Observed departments: Accounts, IT, Office Boy, Management. Director appeared in registration; confirm whether it is a department before seeding it.
+- Signup departments: Accounts, IT, Director, Office Boy, Management.
 - Designation names retain their original wording. Do not map titles to schedules or rename existing titles.
 - Referenced lookup records are deactivated rather than deleted (**working default**).
 
@@ -138,13 +139,6 @@ The lead owns the shared helper planned at `src/utils/workingDays.js`. Its agree
 The Employees module folder is `employees`, with planned `employee.model.js` / `employee.service.js` files and model/reference name `Employee`. This includes Admin accounts distinguished by role; there is no separate Auth identity collection. Authentication context remains `req.user`, and existing helper arguments named `userId` still mean the Employee account ID. These are documentation conventions, not a performed database migration or code rename.
 
 ## 5. Authentication and permissions contract
-
-Middleware names (**working defaults**):
-
-```js
-authenticate
-requireAdmin
-```
 
 `authenticate` verifies the cookie JWT, loads the account, checks its current status, and attaches:
 
@@ -166,9 +160,9 @@ Other modules use `req.user.id` as the actor. Never trust a body/query `userId` 
 
 Cookie expiry, logout invalidation, password-reset delivery, deployed-origin cookie configuration, and CSRF protection must be concretely designed in Phase 3 before authentication is treated as ready. HttpOnly cookies alone are not the complete authentication design.
 
-### Development while authentication is postponed
+### Testing protected features
 
-The `authenticate` and `requireAdmin` middleware are contracts, not implemented exports yet. Teammates can test services using explicit fictional actor/employee IDs, and controllers through a test-only Express fixture that attaches a fictional `req.user`. Test both employee and Admin permission cases.
+The current account endpoint uses `authenticate` from `src/middlewares/authenticate.js`. Teammates can test future protected services with fictional actor and employee IDs or a test-only Express fixture that sets `req.user`.
 
 Do not add a public endpoint, header, or query parameter that lets callers choose their identity. Do not mount unfinished protected feature routers into the shared app with a pretend production authentication middleware. Keep those routes unmounted until Teammate A supplies real authentication and the lead integrates it. Development fixtures are not part of the deployed request path.
 
@@ -629,8 +623,8 @@ Fixture-level success means the consumer matches the agreed shape. It is not pro
 - Open sessions close automatically at 23:59. No added full-day/half-day classification or mandatory correction workflow.
 - Paid leave earns one day per month and carries forward without expiry; Paid Leave is prohibited on Mondays and Fridays.
 - Permission Leave is unlimited/unpaid, including Mondays and Fridays; Admin approval still applies.
-- Admin reviews registrations and leave. Employee company/department/designation changes are Admin-only.
-- Operational alerts initially stay inside the portal. Password recovery is a separate delivery decision.
+- Admin reviews leave. Employee company/department/designation changes are Admin-only.
+- Leave approval sends an email to the employee after the approval is saved. Other planned operational alerts stay inside the portal. Password recovery is a separate delivery decision.
 - Payslips are Admin-uploaded PDFs; no payroll calculation engine.
 - Asset repair/return requests: pending -> approved/rejected; approved -> completed. Employee can cancel pending requests. Description required, photos optional, rejection reason required. Return stays assigned until Admin confirms receipt.
 
@@ -658,7 +652,7 @@ Fixture-level success means the consumer matches the agreed shape. It is not pro
 | Authentication expiry/revocation, CSRF/origin behavior, recovery delivery | Phase 3 |
 | File storage, formats/limits, payslip period/replacement rules | Upload implementation |
 | Report periods, charts, export format/columns | Reports completion |
-| Initial Admin setup details, rejected/disabled account policy | Account management completion |
+| Rejected/disabled account policy | Account management completion |
 
 These do not prevent isolated development with fictional data. They do prevent claiming the affected workflow is ready for real employees.
 
@@ -677,6 +671,6 @@ These do not prevent isolated development with fictional data. They do prevent c
 - [x] Handoff step 3: fictional dataset, service examples, dependency ownership, and integration sequence documented; source implementations and unresolved policy decisions remain outstanding.
 - [x] Handoff step 4: branch, review, shared-file ownership, and integration workflow documented in `backend-assignments.md`; no Git operations performed by this documentation task.
 - [x] Phase 2: shared server/database/error foundation and setup guide implemented; automated checks use a mocked database. A live Atlas connection remains to be verified.
-- [ ] Authentication/employee foundation after handoff: A implements Auth; B implements Employees and registration approval against the same Employee model.
+- [ ] B implements employee profile and directory features against the Employee model shared with Auth.
 
 This is the shared contract, not a second feature specification. This handoff update changes documentation only; it does not implement authentication or alter application files, database records, screenshots, or ZIP archives.

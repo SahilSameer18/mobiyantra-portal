@@ -1,11 +1,14 @@
 import app from "./src/app.js";
 import { connectDB } from "./src/config/db.js";
 import { env } from "./src/config/env.js";
+import { startLoginStatusSync } from "./src/modules/auth/auth.login-status.js";
+import { initializeOrganizationOptions } from "./src/modules/organizations/organizations.service.js";
 
 try {
-  // Start accepting requests only after the database connects.
+  // The signup dropdowns must be ready before requests are accepted.
   await connectDB();
-  app
+  await initializeOrganizationOptions();
+  const server = app
     .listen(env.PORT, () => {
       console.log(`Server is running on port ${env.PORT}`);
     })
@@ -14,6 +17,9 @@ try {
       console.error("Server failed to start");
       process.exit(1);
     });
+  server.once("listening", () => {
+    server.once("close", startLoginStatusSync());
+  });
 } catch {
   console.error("Server startup failed");
   process.exit(1);

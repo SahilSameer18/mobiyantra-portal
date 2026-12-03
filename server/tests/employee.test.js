@@ -27,6 +27,7 @@ test('employee normalizes identity and starts pending without invented join date
   assert.equal(employee.email, 'alex@example.test');
   assert.equal(employee.role, 'employee');
   assert.equal(employee.status, 'pending');
+  assert.equal(employee.isLoggedIn, false);
   assert.equal(employee.joinDate, null);
   assert.equal(employee.company.toString(), '200000000000000000000001');
 });

@@ -9,7 +9,7 @@ Read this with [Shared backend contracts](backend-contracts.md) and the previous
 
 ## How to use this assignment
 
-- API paths below are proposed implementation contracts under `/api`, with no version segment. Settle any route changes with the lead before integration.
+- API paths below are proposed implementation contracts under `/api`. Settle any route changes with the lead before integration.
 - `Employee` means an authenticated, active account acting on its own records. `Admin` means an explicitly authorized Admin operation. Public endpoints are identified separately.
 - All JSON inputs/filters require validation. Use the response and error envelopes in the shared contract. Services return plain data; controllers add the envelope once.
 - IDs in paths refer to the named resource. Supplying an ID never grants access to it. Employee identity comes from the authenticated actor, not a body/query employee ID.
@@ -65,7 +65,7 @@ Provide shared company/department/designation lookup data and supporting Admin m
 
 `<collection>` means one of the three explicit resources above, not arbitrary collection names supplied to database queries. Company creation beyond the four agreed companies requires a scope decision; the generic route proposal does not authorize expansion.
 
-Required behavior: seed the exact four company labels from the contract; retain designation text; IT schedule Monday–Friday, others Monday–Saturday; public lookups reveal no employee records; referenced records are not silently deleted. Confirm Director's department classification before seeding it. Do not add holiday logic here.
+Required behavior: seed the exact four company labels from the contract and the department and designation options from the signup form. Retain designation text. IT works Monday–Friday and the other departments work Monday–Saturday. Public lookups expose selectable organization records. Deactivate referenced records to retire options. Holiday logic belongs to the Holidays module.
 
 Completion checks: exact agreed seed labels; schedule data is correct; inactive records are not offered as new signup choices; existing references still resolve; Admin-only mutations are enforced.
 
@@ -124,7 +124,7 @@ Completion checks: counts match source services; filters match between screen/ex
 
 ### Notifications — implement last
 
-Own in-portal notification records, per-recipient history, event deduplication, and birthday/holiday event jobs. No email/WhatsApp/browser-push operational alerts initially.
+Own in-portal notification records, per-recipient history, event deduplication, and birthday/holiday event jobs. Integrate employee email for approved leave after the decision is saved. Other planned operational alerts stay inside the portal.
 
 | Method and path | Access | Inputs | Result |
 |---|---|---|---|
@@ -152,28 +152,28 @@ Own `src/modules/auth/`, `attendance/`, `dashboard/`, and `calendar/`. Auth cons
 
 ### Auth
 
-Deliver self-registration, approved-account login, logout, password recovery, protected-request identity, and controlled first-Admin provisioning. The Employee model lives in Employees; do not create a second employee collection in Auth.
+Deliver self-registration, active-account login, logout, password recovery, and protected-request identity. Auth uses the shared Employee model in Employees.
 
 | Method and path | Access | Inputs | Result |
 |---|---|---|---|
-| `POST /api/auth/signup` | Public | Employee signup fields from the shared contract, `password`, `confirmPassword` | Pending registration acknowledgment; no employee session |
-| `POST /api/auth/login` | Public | `email`, `password` | Approved account's safe user data; JWT set through HttpOnly cookie |
-| `POST /api/auth/logout` | Authenticated | No employee identity in body | Clear authentication cookie and apply agreed invalidation policy |
+| `POST /api/auth/signup` | Public | Employee signup fields from the shared contract, `password`, `confirmPassword` | Employee ID and message to wait for Admin approval |
+| `POST /api/auth/login` | Public | `email`, `password` | Active account data and HttpOnly access and refresh cookies |
+| `POST /api/auth/refresh` | Valid refresh cookie | No body | Rotate access and refresh cookies up to the original 10-day session limit |
+| `POST /api/auth/logout` | Existing session cookie, when available | No body | Revoke the current session and clear both cookies |
 | `GET /api/auth/me` | Authenticated | None | Safe current-account data for client startup |
 | `POST /api/auth/forgot-password` | Public | `email` | Generic acknowledgment; initiate eligible recovery without disclosing account existence |
 | `POST /api/auth/reset-password` | Public with valid recovery token | `token`, `password`, `confirmPassword` | Password replaced according to recovery/session policy |
 
 Required behavior:
 
-- Server sets signup role/status to `employee`/`pending`; reject attempts to grant privileges through submitted fields.
+- The server creates signup accounts with role `employee` and status `pending`. Submitted fields cannot grant privileges.
 - Normalize email, enforce uniqueness, hash/compare asynchronously with bcryptjs. Do not save confirm-password or return password hashes.
 - Only active accounts access protected features. Middleware checks current account status and provides `req.user.id` and `req.user.role`.
-- Provide shared `authenticate` and `requireAdmin` middleware. Resource ownership still belongs in module operations.
+- Use shared `authenticate` and `requireAdmin` middleware for Admin routes. Resource ownership belongs in module operations.
 - Protect cookie-authenticated mutations against CSRF and configure allowed frontend origins/cookie attributes for the actual deployment.
-- Initial Admin provisioning is controlled setup, not public signup.
 - Validate password inputs including bcrypt's byte-length constraint from the shared planning record; do not silently truncate passwords.
 
-Unresolved before completion: password policy, cookie/JWT lifetime, refresh/revocation/logout semantics, reset-token expiry/reuse and delivery provider, pending/rejected-account messaging and reapplication. These details are not delegated to teammates.
+The backend issues 15-minute access JWTs, rotates refresh tokens and applies a 10-day absolute session expiry. Deployment SMTP credentials and any future pending/rejected-account reapplication policy remain separate decisions.
 
 Completion checks: duplicate signup handled; pending login denied; active login works; wrong password denied; role escalation denied; expired/invalid authentication rejected; disabled account loses access; logout/recovery follow their settled policies; secrets never enter responses or committed settings.
 
@@ -248,16 +248,16 @@ Own `src/modules/employees/`, `assets/`, `holidays/`, and `payslips/`. Own the E
 
 ### Employees
 
-Implement the shared Employee model, safe profile serializers, account approval, employment updates, and permitted employee directory.
+Implement the shared Employee model, safe profile serializers, employment updates, and permitted employee directory.
 
 | Method and path | Access | Inputs | Result |
 |---|---|---|---|
+| `GET /api/employees/registrations` | Admin | Optional `status=pending`, `page`, `limit` | Pending employee registrations and pagination |
+| `PATCH /api/employees/:id/approval` | Admin | Employee ID and `decision` of `approve` or `reject` | Updated account status |
 | `GET /api/employees/me` | Employee | None | Own profile, permitted employment labels, authorized photo reference |
 | `PATCH /api/employees/me` | Employee | Allowed `fullName`, `phone`, `dateOfBirth`, `gender` | Updated own profile |
 | `PUT /api/employees/me/photo` | Employee | Image file under agreed limits | Saved photo display reference |
 | `GET /api/employees` | Employee; restricted directory | `search`, `department`, `page`, `limit` | Permitted directory fields only |
-| `GET /api/employees/registrations` | Admin | `status`, pagination | Registration review list |
-| `PATCH /api/employees/:id/approval` | Admin | Approval/rejection `decision`; remarks per settled policy | Updated registration status |
 | `PATCH /api/employees/:id/employment` | Admin | Allowed `company`, `department`, `designation`; verified join date if authorized | Updated employment details |
 
 Required behavior:
@@ -270,7 +270,7 @@ Required behavior:
 
 Unresolved: directory audience/contact fields/presence definition, join-date verification, account reactivation and rejected-registration handling, historical schedule effects after department changes. Do not add hard deletion or unrestricted employee management endpoints.
 
-Completion checks: own-profile edit works; forbidden fields cannot be changed; approval is Admin-only; directory is filtered/paginated and private fields are absent; employment references are validated; invalid/nonexistent IDs and empty results behave consistently.
+Completion checks: own-profile edit works; forbidden fields stay protected; directory is filtered and paginated; private fields stay private; employment references are validated; invalid IDs and empty results receive consistent responses.
 
 ### Assets
 
@@ -347,7 +347,7 @@ Use the exact fictional IDs/results in [the shared contract's handoff dataset](b
 | Lead / Organizations | Department schedules and lookup IDs/labels | Employees, Attendance, Leave | Agreed organization fixtures; the lead supplies the shared working-day helper |
 | Teammate B / Employees | `getEmployeeDisplay` | Dashboard | Fictional Alex identity result |
 | Teammate B / Employees | `getCalendarRosterCount` under visibility policy | Calendar summary | Fictional two-person count; no production roster exposure |
-| Teammate A / Auth | `authenticate`, `requireAdmin`, `req.user` shape | All protected controllers | Test-only actor fixture; shared app routes stay unmounted until real auth exists |
+| Teammate A / Auth | `authenticate` and `req.user` shape | All protected controllers | Test-only actor fixture |
 | Lead / Storage | Authorized upload/retrieval helpers | Lead's Leave attachments; Teammate B's Assets/Payslips | Test file metadata only; actual file provider/limits remain a handoff dependency |
 | Teammate A / Attendance | `getTodayAttendance` | Dashboard | Not-punched/open/completed scenarios from the contract |
 | Lead / Leave | `getLeaveBalance`, `getLeaveSummary`, `listEmployeeLeaveRequests` | Dashboard, Reports | Six-day mock result and the four request records; no duplicated accrual logic |
