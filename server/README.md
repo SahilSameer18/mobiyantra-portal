@@ -383,11 +383,9 @@ Import feature routers in `src/app.js` and mount them on `apiRouter`. The router
 
 ## Current stage
 
-<<<<<<< HEAD
 Implemented: health check, automatic organization lookup initialization, Admin organization maintenance, public signup, Admin registration approval, own employee profile, active-account login, current session lookup, refresh, logout, and password recovery APIs.
 
 Pending: employee directory and Admin employment updates, attendance and corrections, holidays, leave and balance accounting, dashboard, calendar, reports, assets, payslips, notifications, file storage and scheduled jobs. Leave approval email is part of the future leave workflow.
-=======
 Implemented: health check, automatic organization lookup initialization, public signup, Admin registration approval, active-account login, current session lookup, refresh, logout, password recovery, eleven Leave APIs (eight core plus three attachments), four Holiday APIs, nineteen Assets APIs (fifteen core plus four request-photo APIs), and eight Payslip APIs.
 
 Assets supports categories, inventory, direct assignments, additional-equipment requests, repair, confirmed returns and private repair/return photos. It uses real Auth cookies, trusted mutation Origin checks and `Cache-Control: no-store`. See [Assets API](#assets-api) below. Inventory/new-equipment photos, notifications and forced recovery from disabled/departed holders remain outside this scope.
@@ -488,7 +486,6 @@ Category names are whitespace-normalized, maximum 100 characters and unique igno
 One Pending/Approved new request per employee/category and one Pending/Approved repair-or-return request per asset are enforced by database indexes. Conditional state updates and transaction guards prevent repeated effects or two current holders. Completed history retains original asset/assignment links. Private account fields and `__v` are excluded from responses.
 
 Responses use `{ success, message, data }`, plus pagination for lists. Invalid input is `400`, missing login `401`, denied roles/account state `403`, missing or private foreign records `404`, state/ownership/duplicate conflicts `409`, and unusable required indexes `503`; unexpected failures remain errors. Decisions/cancellations read category labels before saving, so a failed label read cannot save a change and then fail its response. Network loss around a database write can still make acknowledgement uncertain; check history before repeating an action. Existing transactions/conditional updates prevent duplicate side effects.
->>>>>>> a5b3178ca366a7f513217407923085d108e79e7e
 
 Shared interfaces and assignments are documented in `../docs/backend-contracts.md` and `../docs/backend-assignments.md`. The current root `.gitignore` does not exclude `docs/`; include intended handoff documents in a reviewed commit before teammates clone.
 
