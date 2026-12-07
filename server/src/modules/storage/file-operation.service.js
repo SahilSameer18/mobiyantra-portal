@@ -12,6 +12,8 @@ import {
 import { Employee } from "../employees/employee.model.js";
 import { Leave } from "../leave/leave.model.js";
 import { AssetRequest } from "../assets/asset-request.model.js";
+import { Payslip } from "../payslips/payslip.model.js";
+import { parsePayslipUploadIntent } from "../payslips/payslip.validation.js";
 import { FileOperation, operationIdPattern } from "./file-operation.model.js";
 
 const conflict = () =>
@@ -24,18 +26,21 @@ function checkId(id) {
   if (typeof id !== "string" || !operationIdPattern.test(id))
     throw new AppError("Invalid file operation ID", 400);
 }
+const moduleTargets = {
+  leave: { Model: Leave, field: "attachment", purpose: "leaveAttachment" },
+  assets: {
+    Model: AssetRequest,
+    field: "photos",
+    purpose: "assetRequestPhoto",
+  },
+  payslips: { Model: Payslip, field: "versions", purpose: "payslip" },
+};
 function target(module) {
-  if (module === "leave")
-    return { Model: Leave, field: "attachment", purpose: "leaveAttachment" };
-  if (module === "assets")
-    return {
-      Model: AssetRequest,
-      field: "photos",
-      purpose: "assetRequestPhoto",
-    };
-  throw new AppError("Unsupported file module", 400);
+  const entry = moduleTargets[module];
+  if (!entry) throw new AppError("Unsupported file module", 400);
+  return entry;
 }
-async function requestFor(operation, session) {
+async function requestFor(operation, session, { allowInitialPayslipMissing = false } = {}) {
   const { Model, field } = target(operation.module);
   const request = await Model.findOne({
     _id: operation.requestId,
@@ -44,8 +49,26 @@ async function requestFor(operation, session) {
     .select(`+${field}`)
     .session(session)
     .lean();
-  // Missing records are held for investigation, never treated as proof of non-use.
-  if (!request) throw new AppError("File request not found", 404);
+  if (!request) {
+    // Missing records are held for investigation, never treated as proof of non-use.
+    // Only an explicit initial-creation intent has no parent Payslip yet.
+    if (
+      allowInitialPayslipMissing &&
+      operation.module === "payslips" &&
+      operation.payslipContext?.mode === "initial"
+    ) {
+      const periodRecord = await Payslip.findOne({
+        employeeId: operation.employeeId,
+        year: operation.payslipContext.year,
+        month: operation.payslipContext.month,
+      })
+        .select(`+${field}`)
+        .session(session)
+        .lean();
+      return periodRecord ?? null;
+    }
+    throw new AppError("File request not found", 404);
+  }
   if (
     operation.module === "assets" &&
     !["repair", "return"].includes(request.type)
@@ -54,11 +77,12 @@ async function requestFor(operation, session) {
   return request;
 }
 function references(operation, request) {
-  return operation.module === "leave"
-    ? request.attachment
-      ? [request.attachment]
-      : []
-    : (request.photos ?? []);
+  if (!request) return [];
+  if (operation.module === "leave")
+    return request.attachment ? [request.attachment] : [];
+  if (operation.module === "payslips")
+    return (request.versions ?? []).map((version) => version.file).filter(Boolean);
+  return request.photos ?? [];
 }
 async function guardOwner(employeeId, session) {
   const employee = await Employee.findOneAndUpdate(
@@ -67,6 +91,29 @@ async function guardOwner(employeeId, session) {
     { session, returnDocument: "after" },
   );
   if (!employee) throw new AppError("Active employee access is required", 403);
+}
+// Payslips separate the active Admin uploader from the active/disabled recipient.
+async function guardPayslipParticipants({ actorId, employeeId, session }) {
+  const actor = await Employee.findOneAndUpdate(
+    { _id: actorId, role: "admin", status: "active" },
+    { $inc: { __v: 1 } },
+    { session, returnDocument: "after" },
+  );
+  if (!actor) throw new AppError("Active Admin access is required", 403);
+  const recipient = await Employee.findById(employeeId)
+    .select("role status")
+    .session(session)
+    .lean();
+  if (!recipient) throw new AppError("Employee not found", 404);
+  if (
+    recipient.role !== "employee" ||
+    !["active", "disabled"].includes(recipient.status)
+  ) {
+    throw new AppError(
+      "Payslip recipient must be an active or disabled employee",
+      409,
+    );
+  }
 }
 async function operationFor(id, session) {
   checkId(id);
@@ -91,16 +138,41 @@ async function transition(operation, from, state, session, extra = {}) {
 // The module authorizes before multipart intake. This rechecks stored eligibility
 // before persisting intent. Never put the provider call in a transaction callback.
 export async function startFileUpload(
-  { actorId, module, requestId, buffer },
+  { actorId, employeeId, module, requestId, payslip, buffer },
   { signal } = {},
 ) {
-  if (
+  const { purpose } = target(module);
+  let targetEmployeeId = actorId;
+  let targetRequestId = requestId;
+  let payslipIntent = null;
+
+  if (module === "payslips") {
+    payslipIntent = parsePayslipUploadIntent(payslip);
+    if (
+      !mongoose.isObjectIdOrHexString(actorId) ||
+      !mongoose.isObjectIdOrHexString(employeeId)
+    ) {
+      throw new AppError("Invalid Admin or employee ID", 400);
+    }
+    if (payslipIntent.mode === "initial") {
+      if (
+        requestId !== undefined &&
+        !mongoose.isObjectIdOrHexString(requestId)
+      ) {
+        throw new AppError("Invalid Payslip ID", 400);
+      }
+      targetRequestId = requestId ?? new mongoose.Types.ObjectId().toString();
+    } else if (!mongoose.isObjectIdOrHexString(requestId)) {
+      throw new AppError("Invalid Payslip ID", 400);
+    }
+    targetEmployeeId = employeeId;
+  } else if (
     !mongoose.isObjectIdOrHexString(actorId) ||
     !mongoose.isObjectIdOrHexString(requestId)
   ) {
     throw new AppError("Invalid employee or request ID", 400);
   }
-  const { purpose } = target(module);
+
   const validated = await validateFile({ purpose, buffer }, { signal });
   const id = randomUUID();
   const file = createPrivateFileMetadata({
@@ -109,12 +181,81 @@ export async function startFileUpload(
     operationId: id,
   });
   const operation = await mongoose.connection.transaction(async (session) => {
+    let expectedKeys = [];
+    if (module === "payslips") {
+      await guardPayslipParticipants({
+        actorId,
+        employeeId: targetEmployeeId,
+        session,
+      });
+      if (payslipIntent.mode === "initial") {
+        const existing = await Payslip.findOne({
+          employeeId: targetEmployeeId,
+          year: payslipIntent.year,
+          month: payslipIntent.month,
+        })
+          .select("_id")
+          .session(session)
+          .lean();
+        if (existing) {
+          throw new AppError(
+            "Payslip already exists for this employee and period",
+            409,
+          );
+        }
+      } else {
+        const record = await requestFor(
+          {
+            module: "payslips",
+            requestId: targetRequestId,
+            employeeId: targetEmployeeId,
+          },
+          session,
+        );
+        if (
+          record.year !== payslipIntent.year ||
+          record.month !== payslipIntent.month ||
+          record.currentVersion !== payslipIntent.expectedVersion ||
+          record.status !== payslipIntent.expectedStatus
+        ) {
+          throw conflict();
+        }
+        expectedKeys = references({ module: "payslips" }, record).map(
+          (item) => item.storageKey,
+        );
+      }
+      await FileOperation.create(
+        [
+          {
+            _id: id,
+            environment: env.NODE_ENV,
+            module: "payslips",
+            requestId: targetRequestId,
+            actorId,
+            employeeId: targetEmployeeId,
+            payslipContext: payslipIntent,
+            file,
+            expectedKeys,
+            state: "uploading",
+          },
+        ],
+        { session },
+      );
+      return {
+        _id: id,
+        requestId: targetRequestId,
+        file,
+        expectedKeys,
+        payslipContext: payslipIntent,
+      };
+    }
+
     await guardOwner(actorId, session);
     const identity = { module, requestId, employeeId: actorId };
     const request = await requestFor(identity, session);
     if (request.status !== "pending") throw conflict();
-    const expectedKeys = references(identity, request).map(
-      (file) => file.storageKey,
+    expectedKeys = references(identity, request).map(
+      (item) => item.storageKey,
     );
     await FileOperation.create(
       [
@@ -154,6 +295,48 @@ export async function startFileUpload(
 export async function confirmFileAttached({ id, actorId, session }) {
   requireTransaction(session);
   const operation = await operationFor(id, session);
+  if (operation.module === "payslips") {
+    if (String(operation.actorId) !== String(actorId))
+      throw new AppError("File operation not found", 404);
+    await guardPayslipParticipants({
+      actorId,
+      employeeId: operation.employeeId,
+      session,
+    });
+    const record = await requestFor(operation, session);
+    const file = references(operation, record).find(
+      (item) => item.storageKey === operation.file.storageKey,
+    );
+    const ctx = operation.payslipContext;
+    const versionMatches =
+      ctx?.mode === "initial"
+        ? record.currentVersion >= 1
+        : record.currentVersion > (ctx?.expectedVersion ?? 0);
+    if (
+      !ctx ||
+      record.year !== ctx.year ||
+      record.month !== ctx.month ||
+      !versionMatches ||
+      !file ||
+      file.mimeType !== operation.file.mimeType ||
+      file.sizeBytes !== operation.file.sizeBytes
+    ) {
+      throw conflict();
+    }
+    const touched = await Payslip.updateOne(
+      {
+        _id: record._id,
+        currentVersion: record.currentVersion,
+        status: record.status,
+      },
+      { $inc: { __v: 1 } },
+      { session },
+    );
+    if (touched.matchedCount !== 1) throw conflict();
+    await transition(operation, ["ready"], "attached", session);
+    return;
+  }
+
   if (String(operation.employeeId) !== String(actorId))
     throw new AppError("File operation not found", 404);
   await guardOwner(actorId, session);
@@ -181,9 +364,36 @@ export async function confirmFileAttached({ id, actorId, session }) {
 
 // After reference removal/replacement, atomically fence the old key against reuse.
 // A ready candidate may be abandoned even if the request closed meanwhile.
+// Retained Payslip versions are never eligible for cleanup once attached.
 export async function scheduleFileCleanup({ id, actorId, session }) {
   requireTransaction(session);
   const operation = await operationFor(id, session);
+  if (operation.module === "payslips") {
+    if (operation.state !== "ready") throw conflict();
+    const record = await requestFor(operation, session, {
+      allowInitialPayslipMissing: true,
+    });
+    if (
+      references(operation, record).some(
+        (item) => item.storageKey === operation.file.storageKey,
+      )
+    ) {
+      throw conflict();
+    }
+    if (record) {
+      const touched = await Payslip.updateOne(
+        { _id: record._id, status: record.status },
+        { $inc: { __v: 1 } },
+        { session },
+      );
+      if (touched.matchedCount !== 1) throw conflict();
+    }
+    await transition(operation, ["ready"], "cleanup", session, {
+      failure: null,
+    });
+    return;
+  }
+
   const request = await requestFor(operation, session);
   if (
     references(operation, request).some(
@@ -247,7 +457,9 @@ export async function processFileCleanup({ id }) {
       )
     )
       throw conflict();
-    const request = await requestFor(operation, session);
+    const request = await requestFor(operation, session, {
+      allowInitialPayslipMissing: true,
+    });
     if (
       references(operation, request).some(
         (file) => file.storageKey === operation.file.storageKey,

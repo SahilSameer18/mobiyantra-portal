@@ -325,3 +325,46 @@ export function validatePayslipRecord(input, { now } = {}) {
   }
   return record;
 }
+
+// Validate durable upload-intent context for initial publication vs. correction.
+// Keeps mode, IST period, and expected state/revision rules in the validation file.
+export function parsePayslipUploadIntent(input, { now } = {}) {
+  const data = parse(
+    z
+      .object({
+        mode: z.enum(["initial", "correction"]),
+        year: yearSchema,
+        month: monthSchema,
+        expectedVersion: z.number().int().min(0),
+        expectedStatus: z.enum(["published", "withdrawn"]).nullable(),
+      })
+      .strict(),
+    input,
+    "Invalid Payslip upload intent",
+  );
+  if (!isPermittedPayslipPeriod(data.year, data.month, now)) {
+    throw new AppError(
+      "Payslips may only be uploaded for past or current IST months",
+      400,
+    );
+  }
+  if (
+    data.mode === "initial" &&
+    (data.expectedVersion !== 0 || data.expectedStatus !== null)
+  ) {
+    throw new AppError(
+      "Initial Payslip upload must expect version 0 and no prior status",
+      409,
+    );
+  }
+  if (
+    data.mode === "correction" &&
+    (data.expectedVersion < 1 || data.expectedStatus === null)
+  ) {
+    throw new AppError(
+      "Correction Payslip upload must target an existing version and status",
+      409,
+    );
+  }
+  return data;
+}

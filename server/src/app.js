@@ -11,6 +11,7 @@ import { authenticate, noStore, requireTrustedOrigin } from './middlewares/authe
 import { leaveRouter } from './modules/leave/leave.routes.js';
 import { holidayRouter } from './modules/holidays/holiday.routes.js';
 import { assetRouter } from './modules/assets/asset.routes.js';
+import { payslipRouter } from './modules/payslips/payslip.routes.js';
 
 const app = express();
 const apiRouter = express.Router();
@@ -38,6 +39,7 @@ const requireTrustedMutationOrigin = (req, res, next) => {
 apiRouter.use('/leave', noStore, authenticate, requireTrustedMutationOrigin, leaveRouter);
 apiRouter.use('/holidays', noStore, authenticate, requireTrustedMutationOrigin, holidayRouter);
 apiRouter.use('/assets', noStore, authenticate, requireTrustedMutationOrigin, assetRouter);
+apiRouter.use('/payslips', noStore, authenticate, requireTrustedMutationOrigin, payslipRouter);
 
 // A simple endpoint to check that the server is responding.
 apiRouter.get('/health', (req, res) => {
