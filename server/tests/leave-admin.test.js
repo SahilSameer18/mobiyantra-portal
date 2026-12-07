@@ -55,7 +55,7 @@ test("Admin list filters the target employee, paginates, and projects only revie
       pipeline: [{ $project: { fullName: 1, email: 1 } }], as: "employee",
     });
     assert.deepEqual(Object.keys(stages[4].$project).sort(),
-      ["_id", "type", "startDate", "endDate", "days", "reason", "status", "createdAt", "employeeId", "employee"].sort());
+      ["_id", "type", "startDate", "endDate", "days", "reason", "attachment", "status", "createdAt", "employeeId", "employee"].sort());
     assert.deepEqual(stages[4].$project.employee, { $ifNull: [{ $arrayElemAt: ["$employee", 0] }, null] });
     return [{ items: [item], statusCounts: [{ _id: "pending", count: 3 }, { _id: "approved", count: 1 }] }];
   });
@@ -63,7 +63,7 @@ test("Admin list filters the target employee, paginates, and projects only revie
     employeeId, type: "paid", status: "pending", from: "2026-01-01", to: "2026-12-31",
     page: "2", limit: "2", sortBy: "status",
   } });
-  assert.deepEqual(result.items, [item]);
+  assert.deepEqual(result.items, [{ ...item, attachment: null }]);
   assert.deepEqual(result.counts, { total: 4, pending: 3, approved: 1, rejected: 0, cancelled: 0 });
   assert.deepEqual(result.pagination, { page: 2, limit: 2, total: 3, totalPages: 2 });
 });
@@ -142,11 +142,11 @@ function mockAdminDetails(t, { missingLeave = false, missingEmployee = false } =
     return { select: (fields) => {
       assert.ok(fields.includes("employeeId"));
       assert.ok(fields.includes("decidedBy"));
-      assert.ok(!fields.includes("attachment"));
+      assert.ok(fields.includes("+attachment"));
       return { lean: async () => missingLeave ? null : {
         _id: requestId, employeeId, type: "paid", startDate: "2026-01-05", endDate: "2026-01-05",
         days: 1, reason: "Example", status: "pending", remark: "",
-        attachment: { storageKey: "private" }, __v: 9,
+        attachment: { storageKey: "private", mimeType: "image/png", sizeBytes: 68, uploadedAt: "2026-12-07T00:00:00.000Z" }, __v: 9,
       } };
     } };
   });
@@ -161,7 +161,7 @@ test("Admin can read another employee's historical request with minimal identity
   assert.equal(result.decidedBy, null);
   assert.equal(result.decidedAt, null);
   assert.equal(result.remark, null);
-  assert.ok(!Object.hasOwn(result, "attachment"));
+  assert.deepEqual(result.attachment, { mimeType: "image/png", sizeBytes: 68, uploadedAt: "2026-12-07T00:00:00.000Z", url: `/api/leave/requests/${requestId}/attachment` });
   assert.ok(!Object.hasOwn(result, "__v"));
 });
 

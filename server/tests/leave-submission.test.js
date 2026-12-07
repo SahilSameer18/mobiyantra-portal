@@ -129,7 +129,7 @@ test("submission counts Monday/Friday, excludes closures, and creates pending wi
   assert.equal(leave.decidedBy, null);
   assert.equal(Object.hasOwn(leave, "__v"), false);
   assert.deepEqual(Object.keys(leave).sort(), [
-    "_id", "employeeId", "type", "startDate", "endDate", "reason", "days", "status",
+    "_id", "employeeId", "type", "startDate", "endDate", "reason", "attachment", "days", "status",
     "decidedBy", "decidedAt", "remark", "createdAt", "updatedAt",
   ].sort());
 });

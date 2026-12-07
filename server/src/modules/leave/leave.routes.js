@@ -1,7 +1,12 @@
 import { Router } from "express";
 import { AppError } from "../../utils/AppError.js";
 import { requireAdmin } from "../../middlewares/authenticate.js";
-import { applyLeave, getMyLeaveBalance, getMyRequests, getRequestDetails, cancelMyRequest, getMonthlyUsage, getAdminRequests, decideRequest } from "./leave.controller.js";
+import {
+  applyLeave, getMyLeaveBalance, getMyRequests, getRequestDetails, cancelMyRequest,
+  getMonthlyUsage, getAdminRequests, decideRequest, requireWritableAttachment,
+  uploadAttachment, downloadAttachment, deleteAttachment,
+} from "./leave.controller.js";
+import { createSingleFileUpload } from '../../middlewares/upload.js';
 
 export const leaveRouter = Router();
 
@@ -28,6 +33,15 @@ leaveRouter.get("/requests", requireAdmin, getAdminRequests);
 
 // GET /api/leave/requests/:id: the owner or an Admin reads request details.
 leaveRouter.get("/requests/:id", getRequestDetails);
+
+// PUT /api/leave/requests/:id/attachment: Pending owner uploads/replaces one file.
+leaveRouter.put('/requests/:id/attachment', requireEmployeeContext, requireWritableAttachment, createSingleFileUpload('leaveAttachment'), uploadAttachment);
+
+// GET /api/leave/requests/:id/attachment: active owner/Admin reads retained evidence.
+leaveRouter.get('/requests/:id/attachment', downloadAttachment);
+
+// DELETE /api/leave/requests/:id/attachment: Pending owner removes the current file.
+leaveRouter.delete('/requests/:id/attachment', requireEmployeeContext, deleteAttachment);
 
 // PATCH /api/leave/requests/:id/decision: Admins approve or reject Pending requests.
 leaveRouter.patch("/requests/:id/decision", requireAdmin, decideRequest);

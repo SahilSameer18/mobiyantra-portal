@@ -191,7 +191,7 @@ Replace the placeholder UUID before running. No arguments means bounded read-onl
 
 Transaction fencing resolves the dangerous late-commit case: reference attachment and ready -> attached must commit together; ready -> cleanup writes the same operation document. They cannot both win. Seeing an old parent reference alone is never sufficient. If upload acknowledgement is uncertain, uploading/unknown remains held until a full read confirms existence; it is never automatically timed out into deletion. Provider I/O is outside transaction callbacks. Read/upload/delete helper inputs remain plain three-field metadata, omitting subdocument timestamps/IDs.
 
-This phase is local foundation work. Leave/Assets routes, public file metadata, true MongoDB races/rollback and new-purpose Cloudinary permissions/deletion remain integration acceptance work. Existing requests and status transitions remain unchanged.
+Phase 1 supplied the local foundation. Phase 2 now connects Leave routes/public file metadata as described below; Assets photo routes, true MongoDB races/rollback and new-purpose Cloudinary permissions/deletion remain integration acceptance work. Existing core request/status policies remain unchanged.
 
 Phase 6 deletion/failure and replacement/removal tests use simulated provider/database operations. **No live object was deleted**, including the earlier provider proof files. Actual Cloudinary deletion acceptance requires explicit approval for a named disposable object; real module writes, races, rollback and cleanup durability remain integration work.
 
@@ -366,7 +366,7 @@ Import feature routers in `src/app.js` and mount them on `apiRouter`. The router
 
 ## Current stage
 
-Implemented: health check, automatic organization lookup initialization, public signup, Admin registration approval, active-account login, current session lookup, refresh, logout, password recovery, eight Leave APIs, four Holiday APIs, and fifteen Assets APIs.
+Implemented: health check, automatic organization lookup initialization, public signup, Admin registration approval, active-account login, current session lookup, refresh, logout, password recovery, eleven Leave APIs (eight core plus three attachments), four Holiday APIs, and fifteen Assets APIs.
 
 Assets supports categories, inventory, direct assignments, additional-equipment requests, repair and confirmed returns. It uses real Auth cookies, trusted mutation Origin checks and `Cache-Control: no-store`. See [Assets API](#assets-api) below. File uploads/photos, notifications and forced recovery from disabled/departed holders are outside this backend scope.
 
@@ -376,7 +376,27 @@ To use them, log in at `POST /api/auth/login` and retain the `hrms_session` cook
 
 Automated integration tests use the main app, login-issued cookies and real JWT/session validation with simulated database calls. Real-account Postman/Atlas checks and MongoDB concurrency still need verification after this integration.
 
-Pending: employee profile and directory, Admin organization maintenance, attendance and corrections, shared Leave consumer exports, dashboard, calendar, reports, payslips, notifications, file-storage module endpoints, real cleanup/recovery acceptance and scheduled jobs. Leave/Assets file integration Phase 1 supplies the shared foundation; actual attachment/photo endpoints come in Phases 2–3.
+Pending: employee profile and directory, Admin organization maintenance, attendance and corrections, shared Leave consumer exports, dashboard, calendar, reports, payslips, notifications, remaining file-storage module endpoints, real cleanup/recovery acceptance and scheduled jobs. File integration Phases 1–2 supply the foundation and Leave attachment endpoints; Assets request photos come in Phase 3.
+
+## Leave attachments — integration Phase 2
+
+Real Auth cookies, current stored account permissions, no-store responses and trusted mutation Origin apply. Create the request with the existing JSON endpoint first; attachment upload is optional and separate. A failed file call does not undo that request. One PDF/JPG/JPEG/PNG, at most 5,242,880 bytes, is permitted. No query parameters or client-selected identity/key/URL is accepted.
+
+| Method | Path | Access / result |
+|---|---|---|
+| PUT | `/api/leave/requests/:id/attachment` | Active employee owner, Pending only. One multipart `file`, no text fields. Adds/replaces; 200 |
+| GET | `/api/leave/requests/:id/attachment` | Active owner or Admin, including Approved/Rejected/Cancelled history. Private bytes; 200 |
+| DELETE | `/api/leave/requests/:id/attachment` | Active employee owner, Pending only. No body or empty JSON object; 200 |
+
+PUT returns `{ success: true, message: "Leave attachment saved", data: { attachment: { mimeType, sizeBytes, uploadedAt, url } } }`. DELETE returns `{ success: true, message: "Leave attachment removed", data: { attachment: null } }`. Owner/Admin lists and details include the same safe attachment field; creation returns null, and legacy missing references map to null. Existing decision/cancellation response shapes are unchanged. Original filenames, storage keys, journal IDs and provider URLs are not public fields.
+
+GET streams through the backend with trusted Content-Type/Length, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and a fixed safe filename. Images use inline disposition; PDFs use attachment disposition. Upstream/disconnect errors stop the stream; partially delivered bytes cannot become a successful completed download. No provider headers, cookies, redirects or signed URLs are forwarded.
+
+Malformed IDs/files/extra fields return 400, oversize 413, missing login 401, denied roles/inactive accounts 403, missing/foreign request or absent file 404, and stale/Pending-state conflicts 409. Repeated removal of an empty Pending attachment is 404; closed mutations are 409 even without a file. Provider failures remain safe 502/504 and missing storage configuration 503.
+
+Reference changes use the existing target-employee transaction guard plus exact old-key/Pending conditions. They commit together with FileOperation attachment/cleanup transitions. Provider calls are outside transaction retry callbacks. Failed/uncertain writes cannot delete a potentially attached candidate; stale or failed replacement preserves the old file. Cleanup failure after confirmed save/removal preserves API success and durable retry work. A missing old journal record blocks replacement/removal for reconciliation. Historical files are retained; no automatic purge was added.
+
+Verification on 7 December: full backend suite **378 passed, 0 failed/skipped**, including **24 Leave attachment tests**. Real app middleware/JWT/multipart and local parsers are exercised with simulated database/provider calls, including replacement/removal conflicts, transaction retry/unknown acknowledgements, cleanup failures and streamed errors/disconnects. A final strict DELETE-body check also passed. No live database/provider operation or deletion was performed. True MongoDB concurrency/rollback, new-purpose Cloudinary permissions and authorized live deletion remain integration Phase 4 acceptance.
 
 ## Assets API
 
