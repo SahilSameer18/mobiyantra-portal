@@ -67,10 +67,11 @@ Provide shared company/department/designation lookup data and supporting Admin m
 | `GET /api/organizations/designations` | Public signup lookup | None | Selectable designation IDs/names |
 | `POST /api/organizations/<collection>` | Admin | `name`; department schedule where applicable | Created lookup record |
 | `PATCH /api/organizations/<collection>/:id` | Admin | Allowed label/active fields; department schedule under settled policy | Updated record |
+| `DELETE /api/organizations/<collection>/:id` | Admin | Unused option ID | Permanently deleted |
 
-`<collection>` means one of the three explicit resources above, not arbitrary collection names supplied to database queries. Company creation beyond the four agreed companies requires a scope decision; the generic route proposal does not authorize expansion.
+`<collection>` is `companies`, `departments`, or `designations`. Admins can add and rename options in all three collections. Use deactivation for options referenced by employee accounts.
 
-Required behavior: seed the exact four company labels from the contract and the department and designation options from the signup form. Retain designation text. IT works Monday–Friday and the other departments work Monday–Saturday. Public lookups expose selectable organization records. Deactivate referenced records to retire options. Holiday logic belongs to the Holidays module.
+Required behavior: seed the initial options once per database. IT works Monday–Friday and the other departments work Monday–Saturday. Public lookups expose selectable organization records. Deactivate referenced records to retire options. Holiday logic belongs to the Holidays module.
 
 Completion checks: exact agreed seed labels; schedule data is correct; inactive records are not offered as new signup choices; existing references still resolve; Admin-only mutations are enforced.
 
@@ -82,7 +83,7 @@ Own the complete employee/Admin Leave workflow and authoritative calculations. A
 |---|---|---|
 | `GET /api/leave/balance/me` | Employee | Current IST paid balance and unlimited/unpaid Permission information |
 | `POST /api/leave/requests` | Employee | Future whole-day Paid/Permission application with required reason |
-| `GET /api/leave/requests/me` | Employee | Own filtered/paginated requests and status counts |
+| `GET /api/leave/requests/me` | Employee | Own filtered requests and status counts |
 | `GET /api/leave/requests/:id` | Owner or active Admin | Safe details; minimal employee identity for Admin |
 | `PATCH /api/leave/requests/:id/cancel` | Employee owner | Cancel Pending directly, with no balance restoration |
 | `GET /api/leave/usage/me` | Employee | Twelve-month Approved Paid Leave usage |
@@ -220,22 +221,22 @@ Implement the shared Employee model, safe profile serializers, account approval,
 | Method and path | Access | Inputs | Result |
 |---|---|---|---|
 | `GET /api/employees/me` | Employee | None | Own profile, permitted employment labels, authorized photo reference |
-| `PATCH /api/employees/me` | Employee | Allowed `fullName`, `phone`, `dateOfBirth`, `gender` | Updated own profile |
+| `PATCH /api/employees/me` | Employee | Allowed `fullName`, `phone`, `dateOfBirth`, `gender`, active `department` and `designation` IDs | Updated own profile |
 | `PUT /api/employees/me/photo` | Employee | Image file under agreed limits | Saved photo display reference |
 | `GET /api/employees` | Employee; restricted directory | `search`, `department`, `page`, `limit` | Permitted directory fields only |
-| `GET /api/employees/registrations` | Admin | `status`, pagination | Registration review list |
-| `PATCH /api/employees/:id/approval` | Admin | Approval/rejection `decision`; remarks per settled policy | Updated registration status |
+| `GET /api/employees/registrations` | Admin | `status` | Registration review list |
+| `PATCH /api/employees/:id/approval` | Admin | `decision` and verified `joinDate` (required for approval) | Updated status and saved joining date on approval |
 | `PATCH /api/employees/:id/employment` | Admin | Allowed `company`, `department`, `designation`; verified join date if authorized | Updated employment details |
 
 Required behavior:
 
 - Export `getEmployeeContext({ userId })` exactly as the shared contract specifies; this unblocks Attendance and Leave. Own and share the single Employee model with Auth.
-- Allow-list profile changes. Employee profile updates cannot change role, status, email, company, department, designation, or join date.
+- Allow-list profile changes. Employee profile updates cannot change role, status, email, company, or join date.
 - Validate organization references. Preserve designation wording.
 - Directory search must only use/expose permitted fields. Do not automatically expose DOB, contact details, attendance presence, or all-company private records.
 - If directory Working/Offline/On Leave indicators are retained, source them from Teammate A's agreed services; do not invent presence rules in Employees.
 
-Unresolved: directory audience/contact fields/presence definition, join-date verification, account reactivation and rejected-registration handling, historical schedule effects after department changes. Do not add hard deletion or unrestricted employee management endpoints.
+Unresolved: directory audience/contact fields/presence definition, account reactivation and rejected-registration handling, historical schedule effects after department changes. Do not add hard deletion or unrestricted employee management endpoints.
 
 Completion checks: own-profile edit works; forbidden fields cannot be changed; approval is Admin-only; directory is filtered/paginated and private fields are absent; employment references are validated; invalid/nonexistent IDs and empty results behave consistently.
 
@@ -250,10 +251,11 @@ Provide shared company/department/designation lookup data and supporting Admin m
 | `GET /api/organizations/designations` | Public signup lookup | None | Selectable designation IDs/names |
 | `POST /api/organizations/<collection>` | Admin | `name`; department schedule where applicable | Created lookup record |
 | `PATCH /api/organizations/<collection>/:id` | Admin | Allowed label/active fields; department schedule under settled policy | Updated record |
+| `DELETE /api/organizations/<collection>/:id` | Admin | Unused option ID | Permanently deleted |
 
-`<collection>` means one of the three explicit resources above, not arbitrary collection names supplied to database queries. Company creation beyond the four agreed companies requires a scope decision; the generic route proposal does not authorize expansion.
+`<collection>` is `companies`, `departments`, or `designations`. Admins can add and rename options in all three collections. Use deactivation for options referenced by employee accounts.
 
-Required behavior: seed the exact four company labels from the contract; retain designation text; IT schedule Monday–Friday, others Monday–Saturday; public lookups reveal no employee records; referenced records are not silently deleted. Confirm Director's department classification before seeding it. Do not add holiday logic here.
+Required behavior: seed the initial options once per database. IT works Monday–Friday, and other departments work Monday–Saturday. Public lookups expose selectable options. Confirm Director's department classification with the team. Holiday logic belongs to the Holidays module.
 
 Completion checks: exact agreed seed labels; schedule data is correct; inactive records are not offered as new signup choices; existing references still resolve; Admin-only mutations are enforced.
 
@@ -266,10 +268,10 @@ Own daily sessions, geofence validation, durations, history, voluntary correctio
 | `GET /api/attendance/today` | Employee | None | Date, derived status, punch times, worked minutes |
 | `POST /api/attendance/punch-in` | Employee | `latitude`, `longitude`, `accuracy` in meters | Open daily session after server geofence validation |
 | `POST /api/attendance/punch-out` | Employee | No location required | Closed daily session |
-| `GET /api/attendance/me` | Employee | `from`, `to`, pagination | Own dated attendance history and agreed scoped summary |
+| `GET /api/attendance/me` | Employee | `from`, `to` | Own dated attendance history and agreed scoped summary |
 | `POST /api/attendance/:id/corrections` | Record owner | Proposed `punchInAt`, `punchOutAt`, required `reason` | Correction request under settled correction rules |
-| `GET /api/attendance/corrections/me` | Employee | Agreed filters, pagination | Own correction history |
-| `GET /api/attendance/corrections` | Admin reviewer | Agreed filters, pagination | Review queue |
+| `GET /api/attendance/corrections/me` | Employee | `status` | Own correction history |
+| `GET /api/attendance/corrections` | Admin reviewer | `status` | Review queue |
 | `PATCH /api/attendance/corrections/:id/decision` | Admin reviewer | Decision/remarks per settled policy | Review outcome; accepted corrections update attendance |
 
 Required behavior:
@@ -333,10 +335,10 @@ Implement the shared Employee model, safe profile serializers, employment update
 
 | Method and path | Access | Inputs | Result |
 |---|---|---|---|
-| `GET /api/employees/registrations` | Admin | Optional `status=pending`, `page`, `limit` | Pending employee registrations and pagination |
-| `PATCH /api/employees/:id/approval` | Admin | Employee ID and `decision` of `approve` or `reject` | Updated account status |
+| `GET /api/employees/registrations` | Admin | Optional `status=pending` | Pending employee registrations |
+| `PATCH /api/employees/:id/approval` | Admin | Employee ID, `decision` and verified `joinDate` (required for approval) | Updated status and saved joining date on approval |
 | `GET /api/employees/me` | Employee | None | Own profile, permitted employment labels, authorized photo reference |
-| `PATCH /api/employees/me` | Employee | Allowed `fullName`, `phone`, `dateOfBirth`, `gender` | Updated own profile |
+| `PATCH /api/employees/me` | Employee | Allowed `fullName`, `phone`, `dateOfBirth`, `gender`, active `department` and `designation` IDs | Updated own profile |
 | `PUT /api/employees/me/photo` | Employee | Image file under agreed limits | Saved photo display reference |
 | `GET /api/employees` | Employee; restricted directory | `search`, `department`, `page`, `limit` | Permitted directory fields only |
 | `PATCH /api/employees/:id/employment` | Admin | Allowed `company`, `department`, `designation`; verified join date if authorized | Updated employment details |
@@ -344,12 +346,12 @@ Implement the shared Employee model, safe profile serializers, employment update
 Required behavior:
 
 - Export `getEmployeeContext({ userId })` exactly as the shared contract specifies; this unblocks Attendance and Leave. Own and share the single Employee model with Auth.
-- Allow-list profile changes. Employee profile updates cannot change role, status, email, company, department, designation, or join date.
+- Allow-list profile changes. Employee profile updates cannot change role, status, email, company, or join date.
 - Validate organization references. Preserve designation wording.
 - Directory search must only use/expose permitted fields. Do not automatically expose DOB, contact details, attendance presence, or all-company private records.
 - If directory Working/Offline/On Leave indicators are retained, source them from Teammate A's agreed services; do not invent presence rules in Employees.
 
-Unresolved: directory audience/contact fields/presence definition, join-date verification, account reactivation and rejected-registration handling, historical schedule effects after department changes. Do not add hard deletion or unrestricted employee management endpoints.
+Unresolved: directory audience/contact fields/presence definition, account reactivation and rejected-registration handling, historical schedule effects after department changes. Do not add hard deletion or unrestricted employee management endpoints.
 
 Completion checks: own-profile edit works; forbidden fields stay protected; directory is filtered and paginated; private fields stay private; employment references are validated; invalid IDs and empty results receive consistent responses.
 

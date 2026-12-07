@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { AppError } from '../../utils/AppError.js';
+import { getTodayIST } from '../../utils/dates.js';
 
 const objectId = z.string().regex(/^[a-f\d]{24}$/i, 'Select a valid option');
 const email = z.string().trim().toLowerCase().pipe(z.email('Enter a valid email'));
@@ -7,7 +8,7 @@ const password = z.string().min(1, 'Enter a password').refine(
   (value) => Buffer.byteLength(value, 'utf8') <= 72,
   'Password must be at most 72 UTF-8 bytes',
 );
-const newPassword = password.refine((value) => [...value].length >= 15, 'Use at least 15 characters');
+const newPassword = password.refine((value) => [...value].length >= 8, 'Use at least 8 characters');
 const confirmPassword = z.string().min(1, 'Confirm your password');
 const passwordsMatch = ({ password, confirmPassword }) => password === confirmPassword;
 const passwordMatch = { path: ['confirmPassword'], message: 'Passwords must match' };
@@ -17,7 +18,7 @@ const signupSchema = z.strictObject({
   email,
   phone: z.string().trim().regex(/^\d{10}$/, 'Enter a 10-digit mobile number'),
   dateOfBirth: z.iso.date().refine(
-    (date) => date <= new Date().toISOString().slice(0, 10),
+    (date) => date <= getTodayIST(),
     'Date of birth cannot be in the future',
   ),
   gender: z.enum(['male', 'female', 'other']),

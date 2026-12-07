@@ -24,15 +24,31 @@ test('startup connects before listening and serves the health endpoint', () => {
     import { once } from 'node:events';
     import mongoose from 'mongoose';
     import app from './src/app.js';
+    import { Attendance } from './src/modules/attendance/attendance.model.js';
     import { Employee } from './src/modules/employees/employee.model.js';
+<<<<<<< HEAD
+    import { Company, Department, Designation, OrganizationSeed } from './src/modules/organizations/organizations.model.js';
+    let connected = false;
+    let server;
+    let attendanceChecks = 0;
+=======
     import { Payslip } from './src/modules/payslips/payslip.model.js';
     import { Company, Department, Designation } from './src/modules/organizations/organizations.model.js';
     let connected = false;
     let server;
     let payslipIndexesReady = false;
+>>>>>>> a5b3178ca366a7f513217407923085d108e79e7e
     const initializedOptions = new Set();
+    const seeds = new Set();
     mongoose.connect = async () => { connected = true; };
     Employee.aggregate = () => ({ cursor: async function* () {} });
+    Attendance.updateMany = async () => {
+      assert.equal(connected, true);
+      assert.equal(server.listening, true);
+      attendanceChecks++;
+    };
+    OrganizationSeed.exists = async ({ _id }) => seeds.has(_id);
+    OrganizationSeed.updateOne = async ({ _id }) => seeds.add(_id);
     for (const model of [Company, Department, Designation]) {
       model.init = async () => { assert.equal(connected, true); };
       model.bulkWrite = async (operations) => {
@@ -50,7 +66,11 @@ test('startup connects before listening and serves the health endpoint', () => {
       assert.equal(port, 3000);
       assert.equal(connected, true);
       assert.equal(initializedOptions.size, 3);
+<<<<<<< HEAD
+      assert.equal(seeds.size, 3);
+=======
       assert.equal(payslipIndexesReady, true);
+>>>>>>> a5b3178ca366a7f513217407923085d108e79e7e
       // Use a free test port instead of taking the developer's port 3000.
       server = listen(0, '127.0.0.1', callback);
       return server;
@@ -60,6 +80,7 @@ test('startup connects before listening and serves the health endpoint', () => {
     const response = await fetch('http://127.0.0.1:' + server.address().port + '/api/health');
     assert.equal(response.status, 200);
     assert.equal((await response.json()).message, 'Server is running');
+    assert.equal(attendanceChecks, 1);
     await new Promise((resolve) => {
       server.close(resolve);
       server.closeAllConnections();

@@ -4,6 +4,7 @@ import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import { env } from './config/env.js';
 import { errorHandler, notFound } from './middlewares/errorHandler.js';
+import { attendanceRouter } from './modules/attendance/attendance.routes.js';
 import { authRouter } from './modules/auth/auth.routes.js';
 import { employeeRouter } from './modules/employees/employee.routes.js';
 import { organizationsRouter } from './modules/organizations/organizations.routes.js';
@@ -28,6 +29,7 @@ app.use(cookieParser());
 apiRouter.use('/auth', authRouter);
 apiRouter.use('/employees', employeeRouter);
 apiRouter.use('/organizations', organizationsRouter);
+apiRouter.use('/attendance', attendanceRouter);
 
 // Browser reads may omit Origin. Mutations use the same origin checks as Auth.
 const requireTrustedMutationOrigin = (req, res, next) => {

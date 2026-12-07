@@ -21,4 +21,7 @@ Thumbs.db
 
 my/
 track/
+
+# Local API notes
+/API_FLOWS_LOCAL.md
 AGENTS.md

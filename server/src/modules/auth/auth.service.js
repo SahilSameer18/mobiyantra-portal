@@ -8,13 +8,12 @@ import {
   serializeAuthEmployee, sessionLifetimeMs,
 } from './auth.session.js';
 import { Employee } from '../employees/employee.model.js';
-import { Company, Department, Designation } from '../organizations/organizations.model.js';
+import { organizationModels, withActiveOrganizationOptions } from '../organizations/organizations.service.js';
 import { AppError } from '../../utils/AppError.js';
 
 const passwordHashRounds = 10;
 const resetLifetimeMs = 15 * 60_000;
 const resetCooldownMs = 60_000;
-const organizationModels = { company: Company, department: Department, designation: Designation };
 // Perform a bcrypt comparison even when the submitted email has no account.
 const dummyPasswordHash = await bcrypt.hash(randomBytes(32).toString('hex'), passwordHashRounds);
 
@@ -32,7 +31,7 @@ async function createEmployee(input, account) {
   await Employee.init();
 
   try {
-    const employee = await Employee.create({
+    const employee = await withActiveOrganizationOptions(input, () => Employee.create({
       fullName,
       email,
       phone,
@@ -44,7 +43,7 @@ async function createEmployee(input, account) {
       designation,
       passwordHash,
       ...account,
-    });
+    }));
 
     return { _id: employee._id.toString() };
   } catch (error) {

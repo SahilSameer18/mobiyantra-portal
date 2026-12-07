@@ -299,11 +299,21 @@ Signup uses the active options returned by these public endpoints:
 - `GET /api/organizations/departments`
 - `GET /api/organizations/designations`
 
-The server inserts missing default options at startup. Send the selected `_id` from each list as `company`, `department`, and `designation` in `POST /api/auth/signup`.
+The server initializes the default options once per database. Send the selected `_id` from each list as `company`, `department`, and `designation` in `POST /api/auth/signup`.
 The default options follow the signup form order. Send `phone` as a 10-digit string and dates as `YYYY-MM-DD`. Leave `joinDate` blank or omit it if unknown. The Role field can be omitted or sent as `"employee"`.
-New signup and reset passwords require at least 15 characters and at most 72 UTF-8 bytes. Existing passwords still work for login.
+New signup and reset passwords require at least 8 characters and at most 72 UTF-8 bytes. Existing passwords still work for login.
 
 A successful signup creates a `pending` employee account and returns its ID and a message to wait for Admin approval.
+
+## Organization maintenance
+
+For each of `companies`, `departments`, and `designations`, an active Admin can use the following endpoints with the Admin login cookies.
+
+- `POST /api/organizations/<collection>` with `{"name":"..."}` creates an option. Names must be unique within the collection.
+- `PATCH /api/organizations/<collection>/:id` with `{"name":"..."}` renames it. Send `{"isActive":false}` to hide it from signup while keeping employee references, or `{"isActive":true}` to reactivate it.
+- `DELETE /api/organizations/<collection>/:id` permanently deletes an unused option. It returns `409` for options referenced by an account or reserved by an in-progress signup. Initial default options can be renamed or deleted under the same rules.
+
+All three collections accept new options. New departments use the agreed ISO weekdays (IT Monday–Friday, others Monday–Saturday). Existing schedules require a separate historical policy before they can be changed.
 
 ## Admin approval
 
@@ -316,8 +326,8 @@ npm.cmd run admin:bootstrap -- 'C:\path\admin-signup.json'
 The command creates an active Admin in the same database as the API. If an Admin already exists, use that account. Delete the private JSON file after setup.
 
 1. Log in with the Admin credentials at `POST /api/auth/login`. Keep the cookies in Postman and use the same host for the next requests.
-2. Send `GET /api/employees/registrations?status=pending`. The response includes pending registrations and their `_id` values. Optional pagination uses `page` and `limit`.
-3. Send `PATCH /api/employees/:id/approval` with that employee's `_id` and JSON body `{"decision":"approve"}` to activate the account or `{"decision":"reject"}` to reject it. A registration already reviewed returns `409`.
+2. Send `GET /api/employees/registrations?status=pending`. The response includes pending registrations and their `_id` values.
+3. Send `PATCH /api/employees/:id/approval` with that employee's `_id`. Approve with `{"decision":"approve","joinDate":"2026-01-05"}` using the Admin-confirmed joining date. The response includes the saved date. Reject with `{"decision":"reject"}`. A registration already reviewed returns `409`.
 4. Log in with the employee's credentials after approval. Correct credentials for a pending or rejected registration return `403`.
 
 ## Login
@@ -331,6 +341,13 @@ Send `email` and `password` as JSON to `POST /api/auth/login`. Active accounts r
 Production requires `JWT_SECRET`. Generate it with `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` and set it in the deployment environment. Local development generates a temporary key when the setting is absent. That key changes on restart.
 
 Session cookies use `SameSite=Lax` and add `Secure` in production. Deploy the frontend and API on the same site for browser requests that use these cookies. The login rate limit uses process memory and the Express client IP. Review trusted proxy and shared rate-limit settings before running behind a proxy or scaling to multiple instances.
+
+## My Profile
+
+- `GET /api/employees/me` returns the signed-in employee's profile, including organization labels as `{ _id, name }`, joining date, and `workMode: "office"`. The response uses `profilePhoto: null` until photo storage is available.
+- `PATCH /api/employees/me` accepts any nonempty subset of `fullName`, `phone`, `dateOfBirth`, `gender`, `department`, and `designation`. It returns the updated profile. Send a 10-digit phone string and a DOB in `YYYY-MM-DD` format. Send active department and designation IDs from the organization dropdown endpoints. Both assignments can be saved in one request.
+
+Both routes use the active Employee session cookie. Department and designation changes apply immediately. Company and joining date are managed separately. Leave calculations that read the current department will use its current schedule.
 
 ## Password recovery
 
@@ -366,6 +383,11 @@ Import feature routers in `src/app.js` and mount them on `apiRouter`. The router
 
 ## Current stage
 
+<<<<<<< HEAD
+Implemented: health check, automatic organization lookup initialization, Admin organization maintenance, public signup, Admin registration approval, own employee profile, active-account login, current session lookup, refresh, logout, and password recovery APIs.
+
+Pending: employee directory and Admin employment updates, attendance and corrections, holidays, leave and balance accounting, dashboard, calendar, reports, assets, payslips, notifications, file storage and scheduled jobs. Leave approval email is part of the future leave workflow.
+=======
 Implemented: health check, automatic organization lookup initialization, public signup, Admin registration approval, active-account login, current session lookup, refresh, logout, password recovery, eleven Leave APIs (eight core plus three attachments), four Holiday APIs, nineteen Assets APIs (fifteen core plus four request-photo APIs), and eight Payslip APIs.
 
 Assets supports categories, inventory, direct assignments, additional-equipment requests, repair, confirmed returns and private repair/return photos. It uses real Auth cookies, trusted mutation Origin checks and `Cache-Control: no-store`. See [Assets API](#assets-api) below. Inventory/new-equipment photos, notifications and forced recovery from disabled/departed holders remain outside this scope.
@@ -466,6 +488,7 @@ Category names are whitespace-normalized, maximum 100 characters and unique igno
 One Pending/Approved new request per employee/category and one Pending/Approved repair-or-return request per asset are enforced by database indexes. Conditional state updates and transaction guards prevent repeated effects or two current holders. Completed history retains original asset/assignment links. Private account fields and `__v` are excluded from responses.
 
 Responses use `{ success, message, data }`, plus pagination for lists. Invalid input is `400`, missing login `401`, denied roles/account state `403`, missing or private foreign records `404`, state/ownership/duplicate conflicts `409`, and unusable required indexes `503`; unexpected failures remain errors. Decisions/cancellations read category labels before saving, so a failed label read cannot save a change and then fail its response. Network loss around a database write can still make acknowledgement uncertain; check history before repeating an action. Existing transactions/conditional updates prevent duplicate side effects.
+>>>>>>> a5b3178ca366a7f513217407923085d108e79e7e
 
 Shared interfaces and assignments are documented in `../docs/backend-contracts.md` and `../docs/backend-assignments.md`. The current root `.gitignore` does not exclude `docs/`; include intended handoff documents in a reviewed commit before teammates clone.
 
