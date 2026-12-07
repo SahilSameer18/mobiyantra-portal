@@ -4,6 +4,7 @@
   "description": "",
   "main": "server.js",
   "scripts": {
+    "file:recovery": "node scripts/file-recovery.js",
     "admin:bootstrap": "node scripts/bootstrap-admin.js",
     "test": "node --test tests/*.test.js",
     "start": "node server.js",

@@ -1,4 +1,11 @@
 import mongoose from "mongoose";
+import { storedFileSchema } from "../../utils/storedFileSchema.js";
+
+const photoSchema = storedFileSchema.clone();
+photoSchema.add({
+  _id: { type: mongoose.Schema.Types.ObjectId, default: () => new mongoose.Types.ObjectId(), immutable: true },
+  uploadedAt: { type: Date, required: true, default: Date.now },
+});
 
 const requestSchema = new mongoose.Schema(
   {
@@ -16,6 +23,14 @@ const requestSchema = new mongoose.Schema(
       immutable: true,
     },
     description: { type: String, required: true, trim: true, maxlength: 1000 },
+    photos: {
+      type: [photoSchema], default: [], select: false,
+      validate: [
+        { validator: (photos) => photos.length <= 2, message: "A request may have at most two photos" },
+        { validator: function (photos) { return photos.length === 0 || ['repair', 'return'].includes(this.type); }, message: "Only repair/return requests support photos" },
+        { validator: (photos) => photos.every((photo) => ['image/jpeg', 'image/png'].includes(photo.mimeType) && photo.sizeBytes <= 2 * 1024 * 1024), message: "Invalid request photo" },
+      ],
+    },
     status: {
       type: String,
       enum: ["pending", "approved", "rejected", "cancelled", "completed"],

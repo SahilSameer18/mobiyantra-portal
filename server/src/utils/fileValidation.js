@@ -11,6 +11,14 @@ const policies = {
     maxBytes: 5 * 1024 * 1024,
     types: { "application/pdf": [".pdf"] },
   },
+  leaveAttachment: {
+    maxBytes: 5 * 1024 * 1024,
+    types: { "application/pdf": [".pdf"], "image/jpeg": [".jpg", ".jpeg"], "image/png": [".png"] },
+  },
+  assetRequestPhoto: {
+    maxBytes: 2 * 1024 * 1024,
+    types: { "image/jpeg": [".jpg", ".jpeg"], "image/png": [".png"] },
+  },
 };
 
 export function getFilePolicy(purpose) {

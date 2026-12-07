@@ -64,6 +64,8 @@ The result is `req.uploadedFile = { buffer, mimeType, sizeBytes }`, validated fr
 |---|---|---|
 | `profilePhoto` | Decodable JPG/JPEG or PNG; filename and declared MIME must agree | 2,097,152 |
 | `payslip` | Parseable, unencrypted PDF with at least one page | 5,242,880 |
+| `leaveAttachment` | Decodable JPG/JPEG/PNG or parseable unencrypted PDF | 5,242,880 |
+| `assetRequestPhoto` | Decodable JPG/JPEG or PNG | 2,097,152 |
 
 Exact limits are accepted. Empty files, spoofed/mismatched content, unsupported types, extra files, malformed multipart input and unexpected/repeated fields return 400; oversize files return 413. JSON/base64 and client-provided remote URLs are not supported upload inputs. Only allowlisted purposes are enabled.
 
@@ -160,7 +162,36 @@ Replacement/removal integration belongs to the module owner. An executable **tes
 
 Manual retry must first establish that the associated uncertain write has a terminal/resolved outcome, then recheck current references and module retention/eligibility. A current-reference check alone cannot settle a still-pending write. Stop if the check is unavailable or the object is current. Already-absent deletion is safe to repeat after those checks.
 
-Reliable retention of cleanup work is a **module rollout dependency**. No persistent cleanup queue/scheduler was added here; process logs alone are not crash-safe. Agree a retained record/retry mechanism before operational use. Payslip publication/replacement/deletion/retention policies remain undecided; this helper does not authorize deleting published HR documents. A still owns actual Employee/profile mutations.
+Reliable retention of cleanup work is a **module rollout dependency**. The original helper work added no persistent cleanup mechanism; the approved Leave/Assets journal below now supplies the shared foundation. Its consuming routes and real database/provider verification remain pending. Payslip publication/replacement/deletion/retention policies remain undecided. A still owns actual Employee/profile mutations.
+
+### Leave/Assets file foundation — integration Phase 1
+
+Shared validation/upload/read/delete support now accepts `leaveAttachment` (PDF/JPEG/PNG, maximum 5,242,880 bytes) and `assetRequestPhoto` (JPEG/PNG, maximum 2,097,152 bytes). Resource type follows validated MIME: PDF is authenticated raw with a `.pdf` public-ID suffix; images are authenticated image resources. Existing profilePhoto/payslip v1 locators remain compatible. No package or environment setting was added.
+
+Leave has one optional private `attachment`; AssetRequest has private `photos` (maximum two, repair/return only). Both are excluded from ordinary queries. Old records default to null/empty without migration. Stored metadata is `{ storageKey, mimeType, sizeBytes, uploadedAt }`, with a generated local `_id` for each photo. Future module serializers must map permitted fields explicitly; none of these provider keys belongs in public JSON. These fields do not add HTTP file endpoints yet.
+
+The approved `FileOperation` model in `src/modules/storage/` records intent before upload, target/owner, generated operation UUID, validated metadata and expected previous keys. It has no TTL. Internal service calls are:
+
+- `startFileUpload({ actorId, module, requestId, buffer }, { signal })`: module is `leave` or `assets`. Rechecks active employee ownership/Pending state and durably saves intent, then uploads outside the transaction. Returns the operation ID, file metadata and old-key snapshot. The module must check route eligibility before receiving multipart bytes, then conditionally commit the reference against that snapshot/status/count.
+- `confirmFileAttached({ id, actorId, session })`: call after the reference write in the **same transaction**. Verifies owner, Pending state and matching confirmed metadata; marks ready -> attached. All errors must abort that transaction.
+- `scheduleFileCleanup({ id, actorId, session })`: call in the transaction that removes/replaces an attached reference. Rechecks absence and active owner/Pending state before marking cleanup. Only confirmed ready candidates may be abandoned after a request closes. All errors must abort the reference transaction. No old key may be shared/reused or reattached once cleanup begins.
+- `processFileCleanup({ id })`: exact eligible operation only; rechecks target references and claims a 60-second lease transactionally, deletes outside transaction retries, then records deleted/already absent or retryable failure. A missing parent, current reference or unresolved upload is held. Failed recording leaves a recoverable lease. Consumers must preserve a confirmed successful business save if later cleanup fails.
+
+Recovery commands, run from the project root using the existing configured database:
+
+```powershell
+npm --prefix server run file:recovery -- --list
+npm --prefix server run file:recovery -- --id=<operation-UUID>
+npm --prefix server run file:recovery -- --confirm-upload --id=<operation-UUID>
+npm --prefix server run file:recovery -- --queue-cleanup --id=<operation-UUID>
+npm --prefix server run file:recovery -- --retry-delete --id=<operation-UUID>
+```
+
+Replace the placeholder UUID before running. No arguments means bounded read-only inspection (oldest 20 non-deleted operations, current environment, safe states/IDs only). `--confirm-upload` consumes a complete bounded private read before uploading/unknown -> ready; absent/failed reads keep the unresolved state. It cannot confirm that a business reference committed. `--queue-cleanup` transactionally abandons only a ready, unreferenced candidate. Neither command deletes bytes. **`--retry-delete` deletes the exact eligible provider object**; obtain authorization for that specific disposable object before running it. It cannot delete attached/unknown/ready files or historical evidence. No automatic sweep, scheduler, database drop or new phase database is introduced.
+
+Transaction fencing resolves the dangerous late-commit case: reference attachment and ready -> attached must commit together; ready -> cleanup writes the same operation document. They cannot both win. Seeing an old parent reference alone is never sufficient. If upload acknowledgement is uncertain, uploading/unknown remains held until a full read confirms existence; it is never automatically timed out into deletion. Provider I/O is outside transaction callbacks. Read/upload/delete helper inputs remain plain three-field metadata, omitting subdocument timestamps/IDs.
+
+This phase is local foundation work. Leave/Assets routes, public file metadata, true MongoDB races/rollback and new-purpose Cloudinary permissions/deletion remain integration acceptance work. Existing requests and status transitions remain unchanged.
 
 Phase 6 deletion/failure and replacement/removal tests use simulated provider/database operations. **No live object was deleted**, including the earlier provider proof files. Actual Cloudinary deletion acceptance requires explicit approval for a named disposable object; real module writes, races, rollback and cleanup durability remain integration work.
 
@@ -345,7 +376,7 @@ To use them, log in at `POST /api/auth/login` and retain the `hrms_session` cook
 
 Automated integration tests use the main app, login-issued cookies and real JWT/session validation with simulated database calls. Real-account Postman/Atlas checks and MongoDB concurrency still need verification after this integration.
 
-Pending: employee profile and directory, Admin organization maintenance, attendance and corrections, shared Leave consumer exports, dashboard, calendar, reports, payslips, notifications, file-storage module integration, reliable cleanup retention and scheduled jobs. Leave attachments and asset photos remain deferred.
+Pending: employee profile and directory, Admin organization maintenance, attendance and corrections, shared Leave consumer exports, dashboard, calendar, reports, payslips, notifications, file-storage module endpoints, real cleanup/recovery acceptance and scheduled jobs. Leave/Assets file integration Phase 1 supplies the shared foundation; actual attachment/photo endpoints come in Phases 2–3.
 
 ## Assets API
 

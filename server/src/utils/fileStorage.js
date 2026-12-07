@@ -14,18 +14,27 @@ function parseStoredFile(metadata) {
       || Object.keys(metadata).length !== 3
       || Object.keys(metadata).some((key) => !['storageKey', 'mimeType', 'sizeBytes'].includes(key))
       || typeof metadata.storageKey !== 'string' || typeof metadata.mimeType !== 'string') throw invalid();
-  const match = /^cld:v1:(development|test|production):(profilePhoto|payslip):([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$/.exec(metadata.storageKey);
+  const match = /^cld:v1:(development|test|production):(profilePhoto|payslip|leaveAttachment|assetRequestPhoto):([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$/.exec(metadata.storageKey);
   if (!match || match[1] !== env.NODE_ENV) throw invalid();
   const purpose = match[2];
   const policy = getFilePolicy(purpose);
   if (!Number.isSafeInteger(metadata.sizeBytes) || metadata.sizeBytes < 1 || metadata.sizeBytes > policy.maxBytes
       || !Object.hasOwn(policy.types, metadata.mimeType)) throw invalid();
-  const resourceType = purpose === 'payslip' ? 'raw' : 'image';
+  const resourceType = metadata.mimeType === 'application/pdf' ? 'raw' : 'image';
   return {
     publicId: `${storageFolder}/${purpose}/${match[3]}${resourceType === 'raw' ? '.pdf' : ''}`,
     resourceType,
     format: metadata.mimeType === 'image/jpeg' ? 'jpg' : metadata.mimeType === 'image/png' ? 'png' : 'pdf',
   };
+}
+
+// Internal allocation for the durable journal, before an outbound provider call.
+export function createPrivateFileMetadata({ purpose, mimeType, sizeBytes, operationId = randomUUID() }) {
+  getFilePolicy(purpose);
+  if (typeof operationId !== 'string') throw new AppError('Invalid file operation ID', 500);
+  const metadata = { storageKey: `cld:v1:${env.NODE_ENV}:${purpose}:${operationId}`, mimeType, sizeBytes };
+  parseStoredFile(metadata);
+  return metadata;
 }
 
 // Authorization belongs to the consuming module. Pass only its selected private
@@ -186,7 +195,8 @@ export async function uploadPrivateFile(input, options = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)
       || Object.keys(input).some((key) => !['buffer', 'purpose'].includes(key))
       || !options || typeof options !== 'object' || Array.isArray(options)
-      || Object.keys(options).some((key) => key !== 'signal')
+      || Object.keys(options).some((key) => !['signal', 'operationId'].includes(key))
+      || (options.operationId !== undefined && (typeof options.operationId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(options.operationId)))
       || (options.signal !== undefined && !(options.signal instanceof AbortSignal))) {
     throw new AppError('Invalid file upload input', 400);
   }
@@ -196,8 +206,8 @@ export async function uploadPrivateFile(input, options = {}) {
   const file = await validateFile({ buffer, purpose }, { signal });
   if (signal?.aborted) throw new AppError('File upload was cancelled', 400);
   const client = getStorageClient();
-  const operationId = randomUUID();
-  const resourceType = purpose === 'payslip' ? 'raw' : 'image';
+  const operationId = options.operationId ?? randomUUID();
+  const resourceType = file.mimeType === 'application/pdf' ? 'raw' : 'image';
   const folder = `${storageFolder}/${purpose}`;
   const publicId = `${folder}/${operationId}${resourceType === 'raw' ? '.pdf' : ''}`;
 

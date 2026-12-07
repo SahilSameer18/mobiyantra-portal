@@ -14,7 +14,7 @@ process.env.CLIENT_ORIGIN = 'http://localhost:5173';
 process.env.CLOUDINARY_CLOUD_NAME = 'fictional-cloud';
 process.env.CLOUDINARY_API_KEY = '123456';
 process.env.CLOUDINARY_API_SECRET = 'fictional-secret';
-const { uploadPrivateFile, openPrivateFile, deletePrivateFile } = await import('../src/utils/fileStorage.js');
+const { uploadPrivateFile, openPrivateFile, deletePrivateFile, createPrivateFileMetadata } = await import('../src/utils/fileStorage.js');
 const { errorHandler } = await import('../src/middlewares/errorHandler.js');
 const { AppError } = await import('../src/utils/AppError.js');
 const { getStorageClient } = await import('../src/config/storage.js');
@@ -83,6 +83,25 @@ test('private upload revalidates PNG/JPEG/PDF and returns only safe metadata wit
     assert.equal(call.stream.destroyed, true);
   }
   assert.equal(new Set(keys).size, 4);
+});
+
+test('Leave image/PDF and Assets image purposes use canonical authenticated IDs and durable allocation', async (t) => {
+  const { calls } = provider(t);
+  const id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  for (const [buffer, purpose, mimeType] of [[png, 'leaveAttachment', 'image/png'], [pdf, 'leaveAttachment', 'application/pdf'], [jpeg, 'assetRequestPhoto', 'image/jpeg']]) {
+    const expected = createPrivateFileMetadata({ purpose, mimeType, sizeBytes: buffer.length, operationId: id });
+    const actual = await uploadPrivateFile({ buffer, purpose }, { operationId: id });
+    assert.deepEqual(actual, expected);
+    const call = calls.at(-1);
+    assert.equal(call.options.resource_type, mimeType === 'application/pdf' ? 'raw' : 'image');
+    assert.equal(call.options.public_id, `portal/test/${purpose}/${id}${mimeType === 'application/pdf' ? '.pdf' : ''}`);
+    assert.equal(call.options.overwrite, false);
+  }
+  await assert.rejects(uploadPrivateFile({ buffer: pdf, purpose: 'assetRequestPhoto' }), error => error.statusCode === 400);
+  await assert.rejects(uploadPrivateFile({ buffer: png, purpose: 'leaveAttachment' }, { operationId: 'unsafe/path' }), error => error.statusCode === 400);
+  await assert.rejects(uploadPrivateFile({ buffer: png, purpose: 'leaveAttachment' }, { operationId: [id] }), error => error.statusCode === 400);
+  assert.throws(() => createPrivateFileMetadata({ purpose: ['leaveAttachment'], mimeType: 'image/png', sizeBytes: png.length }), error => error.statusCode === 500);
+  assert.equal(calls.length, 3);
 });
 
 test('invalid input, corrupt bytes, size limits and forged provider options make no provider call', async (t) => {
@@ -230,7 +249,7 @@ async function readBytes(stream) {
 test('private reader signs the canonical destination and streams PNG/JPEG/PDF without exposing URLs', async (t) => {
   const settings = {};
   const calls = readProvider(t, settings);
-  for (const [buffer, purpose, mimeType] of [[png, 'profilePhoto', 'image/png'], [jpeg, 'profilePhoto', 'image/jpeg'], [pdf, 'payslip', 'application/pdf']]) {
+  for (const [buffer, purpose, mimeType] of [[png, 'profilePhoto', 'image/png'], [jpeg, 'profilePhoto', 'image/jpeg'], [pdf, 'payslip', 'application/pdf'], [png, 'leaveAttachment', 'image/png'], [pdf, 'leaveAttachment', 'application/pdf'], [jpeg, 'assetRequestPhoto', 'image/jpeg']]) {
     settings.body = buffer;
     settings.headers = { 'content-type': `${mimeType}; charset=binary`, 'content-length': String(buffer.length) };
     const result = await openPrivateFile(fileMetadata(buffer, purpose, mimeType));
@@ -242,7 +261,7 @@ test('private reader signs the canonical destination and streams PNG/JPEG/PDF wi
     assert.equal(call.url.hostname, 'api.cloudinary.com');
     assert.equal(call.url.searchParams.get('type'), 'authenticated');
     assert.ok(Number(call.url.searchParams.get('expires_at')) > Date.now() / 1000);
-    assert.equal(call.url.searchParams.get('public_id'), `portal/test/${purpose}/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa${purpose === 'payslip' ? '.pdf' : ''}`);
+    assert.equal(call.url.searchParams.get('public_id'), `portal/test/${purpose}/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa${mimeType === 'application/pdf' ? '.pdf' : ''}`);
     assert.equal(call.options.headers['Accept-Encoding'], 'identity');
     assert.equal(call.destroy.mock.callCount(), 1);
   }
@@ -477,12 +496,12 @@ function deletionProvider(t, action = (call) => call.callback(null, { result: 'o
 }
 
 test('private deletion targets only the validated authenticated object and accepts already-absent results', async (t) => {
-  const { calls } = deletionProvider(t, (call) => call.callback(null, { result: calls.length === 4 ? 'not found' : 'ok' }));
-  for (const metadata of [fileMetadata(), fileMetadata(jpeg, 'profilePhoto', 'image/jpeg'), fileMetadata(pdf, 'payslip', 'application/pdf')]) {
+  const { calls } = deletionProvider(t, (call) => call.callback(null, { result: calls.length === 7 ? 'not found' : 'ok' }));
+  for (const metadata of [fileMetadata(), fileMetadata(jpeg, 'profilePhoto', 'image/jpeg'), fileMetadata(pdf, 'payslip', 'application/pdf'), fileMetadata(png, 'leaveAttachment'), fileMetadata(pdf, 'leaveAttachment', 'application/pdf'), fileMetadata(jpeg, 'assetRequestPhoto', 'image/jpeg')]) {
     assert.deepEqual(await deletePrivateFile(metadata), { deleted: true });
     const call = calls.at(-1);
     const raw = metadata.mimeType === 'application/pdf';
-    assert.equal(call.publicId, `portal/test/${raw ? 'payslip' : 'profilePhoto'}/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa${raw ? '.pdf' : ''}`);
+    assert.equal(call.publicId, `portal/test/${metadata.storageKey.split(':')[3]}/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa${raw ? '.pdf' : ''}`);
     assert.equal(call.options.resource_type, raw ? 'raw' : 'image');
     assert.equal(call.options.type, 'authenticated');
     assert.equal(call.options.invalidate, true);

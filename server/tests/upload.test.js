@@ -75,6 +75,10 @@ test('content validation accepts decoded PNG/JPG/JPEG and parsed PDF with derive
     [jpeg, 'profilePhoto', 'photo.jpg', 'image/jpeg'],
     [jpeg, 'profilePhoto', 'photo.JPEG', 'image/jpeg'],
     [pdf, 'payslip', 'payslip.pdf', 'application/pdf'],
+    [png, 'leaveAttachment', 'proof.png', 'image/png'],
+    [jpeg, 'leaveAttachment', 'proof.jpeg', 'image/jpeg'],
+    [pdf, 'leaveAttachment', 'proof.pdf', 'application/pdf'],
+    [jpeg, 'assetRequestPhoto', 'repair.jpg', 'image/jpeg'],
   ]) {
     const result = await validateFile({ buffer, purpose, originalName, mimeType });
     assert.equal(result.buffer, buffer);
@@ -84,7 +88,7 @@ test('content validation accepts decoded PNG/JPG/JPEG and parsed PDF with derive
 });
 
 test('exact byte limits are accepted by content validation; one extra byte is denied', async () => {
-  for (const [purpose, make] of [['profilePhoto', paddedPng], ['payslip', paddedPdf]]) {
+  for (const [purpose, make] of [['profilePhoto', paddedPng], ['payslip', paddedPdf], ['leaveAttachment', paddedPng], ['leaveAttachment', paddedPdf], ['assetRequestPhoto', paddedPng]]) {
     const max = getFilePolicy(purpose).maxBytes;
     const buffer = make(max);
     assert.equal(buffer.length, max);

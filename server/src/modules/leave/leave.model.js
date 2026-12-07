@@ -1,5 +1,9 @@
 import mongoose from "mongoose";
 import { isDateOnly } from "../../utils/dates.js";
+import { storedFileSchema } from "../../utils/storedFileSchema.js";
+
+const attachmentSchema = storedFileSchema.clone();
+attachmentSchema.add({ uploadedAt: { type: Date, required: true, default: Date.now } });
 
 const leaveSchema = new mongoose.Schema(
   {
@@ -41,6 +45,7 @@ const leaveSchema = new mongoose.Schema(
       },
     },
     reason: { type: String, required: true, trim: true },
+    attachment: { type: attachmentSchema, default: null, select: false },
     status: {
       type: String,
       enum: ["pending", "approved", "rejected", "cancelled"],
