@@ -680,3 +680,28 @@ test("correction rejects a recipient becoming ineligible during upload", async (
   assert.equal(state.payslips[0].versions.length, 1);
   assert.equal(state.payslips[0].status, "published");
 });
+
+test("a lost correction commit acknowledgement retains the committed revision and attached file", async (t) => {
+  const state = setup(t);
+  const base = await serverFor(t);
+  const id = await initialPayslip(base, state);
+  const transaction = mongoose.connection.transaction;
+  let lostAcknowledgement = false;
+  t.mock.method(mongoose.connection, "transaction", async function (callback) {
+    const result = await transaction.call(this, callback);
+    if (String(result?._id) === id && result?.currentVersion === 2 && !lostAcknowledgement) {
+      lostAcknowledgement = true;
+      throw new Error("Simulated lost commit acknowledgement");
+    }
+    return result;
+  });
+  const response = await payslipApi(base, state, "PUT", `/${id}/file`, correctionForm());
+  assert.equal(response.status, 500);
+  assert.equal(lostAcknowledgement, true);
+  assert.equal(state.payslips[0].currentVersion, 2);
+  assert.equal(state.payslips[0].history.length, 2);
+  assert.deepEqual([...state.operations.values()].map((op) => op.state), ["attached", "attached"]);
+  const detail = await payslipApi(base, state, "GET", `/${id}`, undefined, empId);
+  assert.equal(detail.status, 200);
+  assert.equal(detail.body.data.currentVersion, 2);
+});
