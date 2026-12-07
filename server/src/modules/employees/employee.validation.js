@@ -23,8 +23,6 @@ const profileUpdate = z.strictObject({
   phone: z.string().trim().regex(/^\d{10}$/, 'Enter a 10-digit mobile number'),
   dateOfBirth: z.iso.date().refine((date) => date <= getTodayIST(), 'Date of birth cannot be in the future'),
   gender: z.enum(['male', 'female', 'other']),
-  department: z.string().regex(objectIdPattern, 'Select a valid department'),
-  designation: z.string().regex(objectIdPattern, 'Select a valid designation'),
 }).partial().refine((body) => Object.keys(body).length > 0, 'Enter a field to update');
 
 function validate(schema, input) {

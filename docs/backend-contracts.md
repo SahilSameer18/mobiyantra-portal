@@ -70,8 +70,8 @@ Keep the Employee model in `employees/employee.model.js`, not a second employee 
 | `gender` | `male`, `female`, `other`; UI can display title case | Yes, own profile |
 | `joinDate` | Date-only `YYYY-MM-DD` | No employee update. Verify before using for accrual |
 | `company` | ObjectId reference to Company | Admin only after signup |
-| `department` | ObjectId reference to Department | Yes, own profile using an active option |
-| `designation` | ObjectId reference to Designation | Yes, own profile using an active option |
+| `department` | ObjectId reference to Department | Admin only after signup |
+| `designation` | ObjectId reference to Designation | Admin only after signup |
 | `role` | `employee` or `admin`. Public signup always sets `employee` on the server. | No |
 | `status` | See lifecycle below | Admin only |
 | `profilePhoto` | `null` or `{ storageKey, mimeType, sizeBytes }`; private storage identifier | Own image through validated upload API |
@@ -631,7 +631,7 @@ Fixture-level success means the consumer matches the agreed shape. It is not pro
 - Open sessions close automatically at 23:59. No added full-day/half-day classification or mandatory correction workflow.
 - Paid Leave earns one day on joining and one on each following month's 1st, carries forward indefinitely, and permits Monday/Friday requests. Paid submissions must fit current balance; approval rechecks balance. Pending does not reserve balance.
 - Permission Leave is unlimited/unpaid, including Mondays and Fridays; Admin approval still applies.
-- Admin reviews leave. Company changes are Admin-only after signup. Employees can update their own department and designation using active options.
+- Admin reviews leave. Employee company/department/designation changes are Admin-only after signup. The Admin employment-update API remains pending; employee profile edits accept personal fields only.
 - Leave approval sends an email to the employee after the approval is saved. Other planned operational alerts stay inside the portal. Password recovery is a separate delivery decision.
 - Payslips are Admin-uploaded PDFs; no payroll calculation engine.
 - Asset repair/return requests: pending -> approved/rejected; approved -> completed. Employee can cancel pending requests. Description required, photos optional, rejection reason required. Return stays assigned until Admin confirms receipt.
