@@ -366,7 +366,7 @@ Import feature routers in `src/app.js` and mount them on `apiRouter`. The router
 
 ## Current stage
 
-Implemented: health check, automatic organization lookup initialization, public signup, Admin registration approval, active-account login, current session lookup, refresh, logout, password recovery, eleven Leave APIs (eight core plus three attachments), four Holiday APIs, and nineteen Assets APIs (fifteen core plus four request-photo APIs).
+Implemented: health check, automatic organization lookup initialization, public signup, Admin registration approval, active-account login, current session lookup, refresh, logout, password recovery, eleven Leave APIs (eight core plus three attachments), four Holiday APIs, nineteen Assets APIs (fifteen core plus four request-photo APIs), and eight Payslip APIs.
 
 Assets supports categories, inventory, direct assignments, additional-equipment requests, repair, confirmed returns and private repair/return photos. It uses real Auth cookies, trusted mutation Origin checks and `Cache-Control: no-store`. See [Assets API](#assets-api) below. Inventory/new-equipment photos, notifications and forced recovery from disabled/departed holders remain outside this scope.
 
@@ -376,7 +376,30 @@ To use them, log in at `POST /api/auth/login` and retain the `hrms_session` cook
 
 Automated integration tests use the main app, login-issued cookies and real JWT/session validation with simulated database calls. Real-account Postman/Atlas checks and MongoDB concurrency still need verification after this integration.
 
-Pending: employee profile and directory, Admin organization maintenance, attendance and corrections, shared Leave consumer exports, dashboard, calendar, reports, payslips, notifications, profile/Payslip storage integration, actual provider-deletion acceptance and scheduled jobs. File integration Phases 1–3 implement shared storage, Leave attachments and Assets request photos. Phase 4 automated and non-deleting development checks passed; the user asked to keep live files and delegated the Postman-equivalent walkthrough to the agent.
+Pending: employee profile and directory, Admin organization maintenance, attendance and corrections, shared Leave consumer exports, dashboard, calendar, reports, notifications, profile storage integration, Payslip final acceptance/consolidation, actual provider-deletion acceptance and scheduled jobs. Leave/Assets file integration and Payslip Phases 1–5 are implemented. Automated and non-deleting development checks passed; the user asked to keep live files and delegated the Postman-equivalent walkthrough to the agent.
+
+## Payslip API
+
+All routes use real Auth cookies and no-store responses. Mutations require an active Admin and trusted browser Origin; recipients may be active or disabled Employee-role accounts. Disabled accounts remain unable to log in. One record is allowed per employee and past/current IST salary month; no payroll calculation/PDF generation is included.
+
+| Method | Path | Access / input |
+|---|---|---|
+| POST | `/api/payslips` | Admin; multipart `employeeId`, `year`, `month`, PDF `file`; initial publication, 201 |
+| GET | `/api/payslips/me` | Employee's own published latest documents; period/pagination filters |
+| GET | `/api/payslips` | Admin; employee/period/status/pagination filters |
+| GET | `/api/payslips/:id` | Published owner metadata or Admin bounded revision/action history |
+| GET | `/api/payslips/:id/file` | Published owner latest PDF; Admin may select `version`; optional `download=true` |
+| PUT | `/api/payslips/:id/file` | Admin; multipart PDF `file` and required `correctionReason`; appends a retained revision |
+| PATCH | `/api/payslips/:id/withdraw` | Admin; JSON `{ "reason": "Incorrect total" }`; hides document without deleting PDFs |
+| PATCH | `/api/payslips/:id/publish` | Admin; `{}` or no body; explicitly restores the latest confirmed, readable PDF |
+
+PDFs are private, at most 5,242,880 bytes; reasons are trimmed/nonblank, maximum 1,000 characters. Unknown input fields are rejected. JSON uses `{ success, message, data }`; list `data` is an array with top-level `pagination`. Responses exclude provider keys/URLs and `__v`. Admin history uses `historyPage`/`historyLimit`; employee file requests cannot select a version.
+
+Corrections preserve employee/period/company and publication status. Old PDFs remain Admin-only. Withdrawn documents disappear from employee lists and return 404 for employee detail/file access. Republish verifies the latest attached journal reference and consumes its complete bounded private stream outside the transaction before conditionally restoring access. It adds no PDF revision. Existing downloads cannot be revoked. There is no purge, TTL or hard-delete endpoint.
+
+Mutations guard stored actor/recipient eligibility and compare exact prior status/version/`__v`; conflicting/repeated actions return 409. Candidate revision/history and journal attachment save atomically; failed corrections preserve the prior PDF. FileOperation also verifies the exact next current revision and captured visibility. Uncertain acknowledgements remain fenced; retained revisions never enter normal cleanup.
+
+Verification, 7 December: **427 automated tests passed**. Separate agent-run Phase 4–5 acceptance completed **51 real HTTP checks plus two concurrent corrections** using actual Auth/MongoDB/Cloudinary: exact historical/current PDFs, hidden corrections/republish, active/disabled recipients, denied/invalid inputs and three correction/visibility races passed. Fingerprints of preexisting records in six business collections were unchanged. Rollback/journal/provider-failure scenarios also have simulated coverage. All live test uploads were retained; provider deletion remains skipped and deployment/final acceptance remain separate.
 
 ## Leave attachments — integration Phase 2
 

@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { env } from "../../config/env.js";
 import { AppError } from "../../utils/AppError.js";
 import { openPrivateFile } from "../../utils/fileStorage.js";
 import { Employee } from "../employees/employee.model.js";
@@ -9,6 +10,7 @@ import {
   abandonFileUpload,
 } from "../storage/file-operation.service.js";
 import { Payslip } from "./payslip.model.js";
+import { FileOperation } from "../storage/file-operation.model.js";
 import {
   isPermittedPayslipPeriod,
   parsePayslipDetailQuery,
@@ -16,6 +18,9 @@ import {
   parsePayslipId,
   parsePayslipListQuery,
   parsePayslipPublication,
+  parsePayslipCorrection,
+  parsePayslipWithdrawal,
+  parsePayslipRepublication,
   validatePayslipHistoryPagination,
   validatePayslipRecord,
 } from "./payslip.validation.js";
@@ -312,6 +317,214 @@ export async function publishPayslip(
     }
     throw error;
   }
+}
+
+async function loadPayslipForMutation(actorId, payslipId) {
+  parsePayslipId(payslipId);
+  await requireActiveActor(actorId, { adminOnly: true });
+  const record = await Payslip.findById(payslipId)
+    .select("+versions +history +withdrawalReason")
+    .lean();
+  if (!record) throw new AppError("Payslip not found", 404);
+  validatePayslipRecord(record);
+  if (!Number.isInteger(record.__v) || record.__v < 0)
+    throw new AppError("Payslip concurrency records need reconciliation", 409);
+  return record;
+}
+
+// Guard both participants so concurrent account/employment changes retry too.
+async function guardPayslipMutation(actorId, employeeId, session) {
+  const actor = await Employee.findOneAndUpdate(
+    { _id: actorId, role: "admin", status: "active" },
+    { $inc: { __v: 1 } },
+    { session, returnDocument: "after" },
+  );
+  if (!actor) throw new AppError("Active Admin access is required", 403);
+  const recipient = await Employee.findOneAndUpdate(
+    { _id: employeeId, role: "employee", status: { $in: ["active", "disabled"] } },
+    { $inc: { __v: 1 } },
+    { session, returnDocument: "after" },
+  );
+  if (!recipient)
+    throw new AppError(
+      "Payslip recipient must be an active or disabled employee",
+      409,
+    );
+}
+
+// Compare the snapshot taken before external work; retries must not turn a stale
+// request into a second successful correction/visibility action.
+async function savePayslipMutation(record, candidate, { set, push }, session) {
+  validatePayslipRecord(candidate);
+  const result = await Payslip.updateOne(
+    {
+      _id: record._id,
+      employeeId: record.employeeId,
+      __v: record.__v,
+      currentVersion: record.currentVersion,
+      status: record.status,
+    },
+    {
+      $set: { ...set, updatedAt: candidate.updatedAt },
+      $push: push,
+      $inc: { __v: 1 },
+    },
+    { session, runValidators: true, timestamps: false },
+  );
+  if (result.matchedCount !== 1)
+    throw new AppError("Payslip changed; reload it before trying again", 409);
+}
+
+// PUT /api/payslips/:id/file: Admin appends a private revision, retaining all old PDFs.
+export async function correctPayslip(
+  { actorId, payslipId, input, buffer },
+  { signal } = {},
+) {
+  const { correctionReason } = parsePayslipCorrection(input);
+  const record = await loadPayslipForMutation(actorId, payslipId);
+  const operation = await startFileUpload(
+    {
+      actorId,
+      employeeId: String(record.employeeId),
+      requestId: payslipId,
+      module: "payslips",
+      payslip: {
+        mode: "correction",
+        year: record.year,
+        month: record.month,
+        expectedVersion: record.currentVersion,
+        expectedStatus: record.status,
+      },
+      buffer,
+    },
+    { signal },
+  );
+
+  try {
+    const saved = await mongoose.connection.transaction(async (session) => {
+      if (signal?.aborted) throw new AppError("File upload was cancelled", 400);
+      await guardPayslipMutation(actorId, record.employeeId, session);
+      const now = new Date();
+      const revision = {
+        number: record.currentVersion + 1,
+        file: operation.file,
+        uploadedBy: actorId,
+        uploadedAt: now,
+        correctionReason,
+      };
+      const action = {
+        action: "corrected",
+        version: revision.number,
+        actorId,
+        at: now,
+        reason: correctionReason,
+      };
+      const candidate = {
+        ...record,
+        currentVersion: revision.number,
+        updatedAt: now,
+        versions: [...record.versions, revision],
+        history: [...record.history, action],
+      };
+      await savePayslipMutation(
+        record,
+        candidate,
+        { set: { currentVersion: revision.number }, push: { versions: revision, history: action } },
+        session,
+      );
+      await confirmFileAttached({ id: operation._id, actorId, session });
+      return candidate;
+    });
+    return toAdminPayslipDetails(saved);
+  } catch (error) {
+    try {
+      await abandonFileUpload({ id: operation._id });
+    } catch {
+      reportDeferred(operation._id);
+    }
+    throw error;
+  }
+}
+
+async function requireAttachedRevision(record, session) {
+  const file = currentRevision(record).file;
+  const operation = await FileOperation.findOne({
+    environment: env.NODE_ENV,
+    module: "payslips",
+    requestId: record._id,
+    employeeId: record.employeeId,
+    state: "attached",
+    "file.storageKey": file.storageKey,
+  }).session(session).lean();
+  if (
+    !operation ||
+    operation.file.mimeType !== file.mimeType ||
+    operation.file.sizeBytes !== file.sizeBytes
+  )
+    throw new AppError("Payslip file needs reconciliation before republication", 409);
+}
+
+async function changePayslipVisibility(
+  { actorId, payslipId, action, reason = null },
+  { signal } = {},
+) {
+  const record = await loadPayslipForMutation(actorId, payslipId);
+  const withdrawing = action === "withdrawn";
+  if (record.status !== (withdrawing ? "published" : "withdrawn"))
+    throw new AppError(
+      withdrawing ? "Payslip is already withdrawn" : "Payslip is already published",
+      409,
+    );
+  if (!withdrawing) {
+    await requireAttachedRevision(record);
+    // Consume the bounded private stream before opening a transaction. Provider
+    // failures leave the record hidden; external reads never run in retry callbacks.
+    const { stream } = await openPrivateFile(currentRevision(record).file, { signal });
+    for await (const chunk of stream) {
+      /* verify the complete retained PDF is readable */
+    }
+  }
+  const saved = await mongoose.connection.transaction(async (session) => {
+    if (signal?.aborted) throw new AppError("Payslip action was cancelled", 400);
+    await guardPayslipMutation(actorId, record.employeeId, session);
+    if (!withdrawing) await requireAttachedRevision(record, session);
+    const now = new Date();
+    const set = withdrawing ? {
+      status: "withdrawn",
+      withdrawnAt: now,
+      withdrawnBy: actorId,
+      withdrawalReason: reason,
+    } : {
+      status: "published",
+      publishedAt: now,
+      publishedBy: actorId,
+      withdrawnAt: null,
+      withdrawnBy: null,
+      withdrawalReason: null,
+    };
+    const entry = { action, version: record.currentVersion, actorId, at: now, reason };
+    const candidate = {
+      ...record,
+      ...set,
+      updatedAt: now,
+      history: [...record.history, entry],
+    };
+    await savePayslipMutation(record, candidate, { set, push: { history: entry } }, session);
+    return candidate;
+  });
+  return toAdminPayslipDetails(saved);
+}
+
+// PATCH /api/payslips/:id/withdraw: Admin hides the document without deleting evidence.
+export async function withdrawPayslip({ actorId, payslipId, input }) {
+  const { reason } = parsePayslipWithdrawal(input);
+  return changePayslipVisibility({ actorId, payslipId, action: "withdrawn", reason });
+}
+
+// PATCH /api/payslips/:id/publish: Admin explicitly restores the latest confirmed PDF.
+export async function republishPayslip({ actorId, payslipId, input }, options) {
+  parsePayslipRepublication(input);
+  return changePayslipVisibility({ actorId, payslipId, action: "republished" }, options);
 }
 
 // GET /api/payslips/me: Active employee lists own published latest payslips.

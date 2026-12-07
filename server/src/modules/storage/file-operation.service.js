@@ -304,20 +304,21 @@ export async function confirmFileAttached({ id, actorId, session }) {
       session,
     });
     const record = await requestFor(operation, session);
-    const file = references(operation, record).find(
-      (item) => item.storageKey === operation.file.storageKey,
-    );
+    const file = record.versions?.find(
+      (version) => version.number === record.currentVersion,
+    )?.file;
     const ctx = operation.payslipContext;
     const versionMatches =
       ctx?.mode === "initial"
-        ? record.currentVersion >= 1
-        : record.currentVersion > (ctx?.expectedVersion ?? 0);
+        ? record.currentVersion === 1
+        : record.currentVersion === ctx?.expectedVersion + 1 && record.status === ctx?.expectedStatus;
     if (
       !ctx ||
       record.year !== ctx.year ||
       record.month !== ctx.month ||
       !versionMatches ||
       !file ||
+      file.storageKey !== operation.file.storageKey ||
       file.mimeType !== operation.file.mimeType ||
       file.sizeBytes !== operation.file.sizeBytes
     ) {

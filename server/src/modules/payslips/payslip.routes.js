@@ -8,6 +8,9 @@ import {
   listAdminPayslipsHandler,
   listMyPayslipsHandler,
   publishPayslipHandler,
+  correctPayslipHandler,
+  withdrawPayslipHandler,
+  republishPayslipHandler,
 } from "./payslip.controller.js";
 
 export const payslipRouter = Router();
@@ -42,3 +45,17 @@ payslipRouter.get("/:id", getPayslipDetailsHandler);
 
 // GET /api/payslips/:id/file: Active owner reads latest published PDF; Admin may select a retained version.
 payslipRouter.get("/:id/file", downloadPayslipFileHandler);
+
+// PUT /api/payslips/:id/file: Active Admin corrects a PDF with a required reason.
+payslipRouter.put(
+  "/:id/file",
+  requireAdmin,
+  createSingleFileUpload("payslip", { allowedFields: ["correctionReason"] }),
+  correctPayslipHandler,
+);
+
+// PATCH /api/payslips/:id/withdraw: Active Admin hides a published document, retaining history.
+payslipRouter.patch("/:id/withdraw", requireAdmin, withdrawPayslipHandler);
+
+// PATCH /api/payslips/:id/publish: Active Admin restores a withdrawn document's latest PDF.
+payslipRouter.patch("/:id/publish", requireAdmin, republishPayslipHandler);

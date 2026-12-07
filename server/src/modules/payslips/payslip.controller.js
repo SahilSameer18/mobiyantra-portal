@@ -4,6 +4,9 @@ import {
   listMyPayslips,
   publishPayslip,
   readPayslipFile,
+  correctPayslip,
+  withdrawPayslip,
+  republishPayslip,
 } from "./payslip.service.js";
 
 export const publishPayslipHandler = async (req, res) => {
@@ -24,6 +27,42 @@ export const publishPayslipHandler = async (req, res) => {
       data,
     });
   }
+};
+
+export const correctPayslipHandler = async (req, res) => {
+  const abort = new AbortController();
+  res.once("close", () => abort.abort());
+  const data = await correctPayslip(
+    {
+      actorId: req.user.id,
+      payslipId: req.params.id,
+      input: req.body,
+      buffer: req.file?.buffer,
+    },
+    { signal: abort.signal },
+  );
+  if (!res.destroyed)
+    res.json({ success: true, message: "Payslip corrected successfully", data });
+};
+
+export const withdrawPayslipHandler = async (req, res) => {
+  const data = await withdrawPayslip({
+    actorId: req.user.id,
+    payslipId: req.params.id,
+    input: req.body,
+  });
+  res.json({ success: true, message: "Payslip withdrawn successfully", data });
+};
+
+export const republishPayslipHandler = async (req, res) => {
+  const abort = new AbortController();
+  res.once("close", () => abort.abort());
+  const data = await republishPayslip(
+    { actorId: req.user.id, payslipId: req.params.id, input: req.body },
+    { signal: abort.signal },
+  );
+  if (!res.destroyed)
+    res.json({ success: true, message: "Payslip republished successfully", data });
 };
 
 export const listMyPayslipsHandler = async (req, res) => {

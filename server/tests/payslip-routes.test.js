@@ -109,6 +109,8 @@ function setup(t) {
     failCreatePayslip: false,
     recipientGuards: [],
     afterUpload: null,
+    failUpdatePayslip: false,
+    failAttach: false,
   };
   const session = { inTransaction: () => state.inside };
 
@@ -170,6 +172,7 @@ function setup(t) {
     if (filter.year !== undefined && doc.year !== filter.year) return false;
     if (filter.month !== undefined && doc.month !== filter.month) return false;
     if (filter.status && doc.status !== filter.status) return false;
+    if (filter.__v !== undefined && doc.__v !== filter.__v) return false;
     if (
       filter.currentVersion !== undefined &&
       doc.currentVersion !== filter.currentVersion
@@ -208,12 +211,21 @@ function setup(t) {
       _id: String(doc._id),
       createdAt: new Date(),
       updatedAt: new Date(),
+      __v: 0,
     };
     state.payslips.push(stored);
     return [{ toObject: () => structuredClone(stored) }];
   });
-  t.mock.method(Payslip, "updateOne", async (filter) => {
+  t.mock.method(Payslip, "updateOne", async (filter, update) => {
+    if (state.failUpdatePayslip && filter.__v !== undefined)
+      throw new Error("Simulated mutation failure");
     const found = state.payslips.find((d) => matchPayslip(d, filter));
+    if (found) {
+      Object.assign(found, structuredClone(update.$set ?? {}));
+      for (const [field, value] of Object.entries(update.$push ?? {}))
+        found[field].push(structuredClone(value));
+      if (update.$inc?.__v) found.__v += update.$inc.__v;
+    }
     return { matchedCount: found ? 1 : 0 };
   });
 
@@ -222,7 +234,9 @@ function setup(t) {
   });
   t.mock.method(FileOperation, "findOne", (filter) =>
     query(() => {
-      const op = state.operations.get(filter._id);
+      const op = filter._id ? state.operations.get(filter._id) : [...state.operations.values()].find((entry) =>
+        Object.entries(filter).every(([key, value]) =>
+          String(key === "file.storageKey" ? entry.file.storageKey : entry[key]) === String(value)));
       if (!op) return null;
       if (filter.environment && op.environment !== filter.environment)
         return null;
@@ -230,6 +244,8 @@ function setup(t) {
     }),
   );
   t.mock.method(FileOperation, "updateOne", async (filter, update) => {
+    if (state.failAttach && update.$set?.state === "attached")
+      throw new Error("Simulated journal attachment failure");
     const op = state.operations.get(filter._id);
     if (!op) return { matchedCount: 0 };
     if (
@@ -501,4 +517,166 @@ test("GET /me, GET /, GET /:id, and GET /:id/file enforce owner/Admin visibility
     (await fetch(`${base}/api/payslips/${id2}/file?version=9`, { headers: { Cookie: s.cookie(adminId) } })).status,
     404,
   );
+});
+
+function correctionForm(bytes = pdf, reason = "Corrected salary document") {
+  const form = new FormData();
+  form.append("correctionReason", reason);
+  form.append("file", new Blob([bytes], { type: "application/pdf" }), "correction.pdf");
+  return form;
+}
+
+async function payslipApi(base, state, method, path, body, actor = adminId) {
+  const response = await fetch(`${base}/api/payslips${path}`, {
+    method,
+    headers: {
+      Cookie: state.cookie(actor), Origin: "http://localhost:5173",
+      ...(body !== undefined && !(body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
+    },
+    ...(body !== undefined ? { body: body instanceof FormData ? body : JSON.stringify(body) } : {}),
+  });
+  return { status: response.status, body: await response.json() };
+}
+
+async function initialPayslip(base, state, employeeId = empId) {
+  const response = await payslipApi(base, state, "POST", "", pdfForm({ employeeId }));
+  assert.equal(response.status, 201);
+  return response.body.data._id;
+}
+
+test("correction, withdrawal, hidden correction and republish retain private PDFs and audited history", async (t) => {
+  const state = setup(t);
+  const base = await serverFor(t);
+  const id = await initialPayslip(base, state);
+  const document = await PDFDocument.create();
+  document.addPage([120, 120]);
+  const correctedPdf = Buffer.from(await document.save());
+  const correction = await payslipApi(base, state, "PUT", `/${id}/file`, correctionForm(correctedPdf));
+  assert.equal(correction.status, 200);
+  assert.equal(correction.body.data.currentVersion, 2);
+  assert.equal(correction.body.data.status, "published");
+  assert.equal(JSON.stringify(correction.body).includes("storageKey"), false);
+  const file = async (actor, version, expected) => {
+    const response = await fetch(`${base}/api/payslips/${id}/file${version ? `?version=${version}` : ""}`, {
+      headers: { Cookie: state.cookie(actor) },
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), expected);
+  };
+  await file(empId, null, correctedPdf);
+  await file(adminId, 1, pdf);
+  const withdrawn = await payslipApi(base, state, "PATCH", `/${id}/withdraw`, { reason: "  Wrong total  " });
+  assert.equal(withdrawn.status, 200);
+  assert.equal(withdrawn.body.data.withdrawalReason, "Wrong total");
+  for (const path of [`/${id}`, `/${id}/file`])
+    assert.equal((await payslipApi(base, state, "GET", path, undefined, empId)).status, 404);
+  assert.deepEqual((await payslipApi(base, state, "GET", "/me", undefined, empId)).body.data, []);
+  await file(adminId, 2, correctedPdf);
+  const hiddenCorrection = await payslipApi(base, state, "PUT", `/${id}/file`, correctionForm(pdf, "Reconciled total"));
+  assert.equal(hiddenCorrection.status, 200);
+  assert.equal(hiddenCorrection.body.data.currentVersion, 3);
+  assert.equal(hiddenCorrection.body.data.status, "withdrawn");
+  assert.equal(hiddenCorrection.body.data.withdrawalReason, "Wrong total");
+  assert.equal((await payslipApi(base, state, "GET", `/${id}/file`, undefined, empId)).status, 404);
+  const republished = await payslipApi(base, state, "PATCH", `/${id}/publish`, {});
+  assert.equal(republished.status, 200);
+  assert.equal(republished.body.data.status, "published");
+  assert.equal(republished.body.data.withdrawalReason, null);
+  assert.equal(republished.body.data.withdrawnAt, null);
+  await file(empId, null, pdf);
+  await file(adminId, 2, correctedPdf);
+  assert.equal((await payslipApi(base, state, "PATCH", `/${id}/publish`, {})).status, 409);
+  const record = state.payslips[0];
+  assert.equal(state.payslips.length, 1);
+  assert.equal(record.versions.length, 3);
+  assert.deepEqual(record.history.map((entry) => entry.action), ["published", "corrected", "withdrawn", "corrected", "republished"]);
+  assert.equal(record.companySnapshot.name, "Acme Corp");
+  assert.equal(new Set(record.versions.map((entry) => entry.file.storageKey)).size, 3);
+  assert.ok([...state.operations.values()].every((entry) => entry.state === "attached"));
+});
+
+test("correction and visibility endpoints reject forged fields, invalid reasons, employee access and untrusted origins", async (t) => {
+  const state = setup(t);
+  const base = await serverFor(t);
+  const id = await initialPayslip(base, state);
+  for (const [method, path, body] of [
+    ["PUT", `/${id}/file`, correctionForm()],
+    ["PATCH", `/${id}/withdraw`, { reason: "Incorrect" }],
+    ["PATCH", `/${id}/publish`, {}],
+  ]) {
+    assert.equal((await payslipApi(base, state, method, path, body, empId)).status, 403);
+    assert.equal((await fetch(`${base}/api/payslips${path}`, { method })).status, 401);
+    const denied = await fetch(`${base}/api/payslips${path}`, {
+      method, headers: { Cookie: state.cookie(adminId), Origin: "https://evil.example" },
+    });
+    assert.equal(denied.status, 403);
+  }
+  for (const reason of [" ", "a".repeat(1001)]) {
+    assert.equal((await payslipApi(base, state, "PUT", `/${id}/file`, correctionForm(pdf, reason))).status, 400);
+    assert.equal((await payslipApi(base, state, "PATCH", `/${id}/withdraw`, { reason })).status, 400);
+  }
+  const forged = correctionForm(); forged.append("employeeId", otherEmpId);
+  assert.equal((await payslipApi(base, state, "PUT", `/${id}/file`, forged)).status, 400);
+  assert.equal((await payslipApi(base, state, "PATCH", `/${id}/withdraw`, { reason: "Test", actorId: otherEmpId })).status, 400);
+  assert.equal((await payslipApi(base, state, "PATCH", `/${id}/publish`, { version: 1 })).status, 400);
+  assert.equal(state.payslips[0].versions.length, 1);
+  assert.equal(state.operations.size, 1);
+});
+
+test("correction rollback and stale guards preserve the previous PDF and never attach a failed candidate", async (t) => {
+  const state = setup(t);
+  const base = await serverFor(t);
+  const id = await initialPayslip(base, state);
+  const originalKey = state.payslips[0].versions[0].file.storageKey;
+  for (const failure of ["failUpdatePayslip", "failAttach"]) {
+    state[failure] = true;
+    const response = await payslipApi(base, state, "PUT", `/${id}/file`, correctionForm());
+    state[failure] = false;
+    assert.equal(response.status, 500);
+    assert.equal(state.payslips[0].currentVersion, 1);
+    assert.equal(state.payslips[0].versions.length, 1);
+    assert.equal(state.payslips[0].history.length, 1);
+    assert.equal(state.payslips[0].versions[0].file.storageKey, originalKey);
+  }
+  state.afterUpload = () => { state.payslips[0].__v++; };
+  assert.equal((await payslipApi(base, state, "PUT", `/${id}/file`, correctionForm())).status, 409);
+  assert.equal(state.payslips[0].currentVersion, 1);
+  assert.deepEqual([...state.operations.values()].map((op) => op.state), ["attached", "cleanup", "cleanup", "cleanup"]);
+});
+
+test("republish without correction preserves revision and refuses unavailable or unconfirmed PDFs", async (t) => {
+  const state = setup(t);
+  const base = await serverFor(t);
+  const id = await initialPayslip(base, state, disabledEmpId);
+  assert.equal((await payslipApi(base, state, "PATCH", `/${id}/withdraw`, { reason: "Review" })).status, 200);
+  assert.equal((await payslipApi(base, state, "PATCH", `/${id}/withdraw`, { reason: "Again" })).status, 409);
+  const operation = [...state.operations.values()][0];
+  operation.state = "unknown";
+  assert.equal((await payslipApi(base, state, "PATCH", `/${id}/publish`, {})).status, 409);
+  operation.state = "attached";
+  const objects = new Map(state.objects);
+  state.objects.clear();
+  assert.equal((await payslipApi(base, state, "PATCH", `/${id}/publish`, {})).status, 404);
+  state.objects = objects;
+  state.failUpdatePayslip = true;
+  assert.equal((await payslipApi(base, state, "PATCH", `/${id}/publish`, {})).status, 500);
+  state.failUpdatePayslip = false;
+  assert.equal(state.payslips[0].status, "withdrawn");
+  assert.equal(state.payslips[0].history.length, 2);
+  const restored = await payslipApi(base, state, "PATCH", `/${id}/publish`);
+  assert.equal(restored.status, 200);
+  assert.equal(restored.body.data.currentVersion, 1);
+  assert.equal(state.payslips[0].versions.length, 1);
+  assert.equal(state.operations.size, 1);
+});
+
+test("correction rejects a recipient becoming ineligible during upload", async (t) => {
+  const state = setup(t);
+  const base = await serverFor(t);
+  const id = await initialPayslip(base, state);
+  state.afterUpload = (accounts) => { accounts.get(empId).status = "rejected"; };
+  const result = await payslipApi(base, state, "PUT", `/${id}/file`, correctionForm());
+  assert.equal(result.status, 409);
+  assert.equal(state.payslips[0].versions.length, 1);
+  assert.equal(state.payslips[0].status, "published");
 });

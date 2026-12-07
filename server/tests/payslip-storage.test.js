@@ -614,3 +614,30 @@ test("confirmFileAttached rejects mismatched Admin actor and stale correction st
   assert.equal(listed.length, 1);
   assert.equal(listed[0].module, "payslips");
 });
+
+test("correction attachment requires the exact next current revision and preserves visibility", async (t) => {
+  const file = { storageKey: `cld:v1:test:payslip:${opId}`, mimeType: "application/pdf", sizeBytes: pdf.length };
+  const { state } = setupFixture(t, {
+    payslip: makePayslipDoc({ currentVersion: 2, versions: [{ number: 2, file }] }),
+    operation: {
+      _id: opId, environment: "test", module: "payslips", requestId: payslipId,
+      actorId: adminId, employeeId, file, state: "ready", expectedKeys: [],
+      payslipContext: { mode: "correction", year: 2026, month: 11, expectedVersion: 1, expectedStatus: "withdrawn" },
+    },
+  });
+  const attach = () => mongoose.connection.transaction((session) =>
+    confirmFileAttached({ id: opId, actorId: adminId, session }));
+  await assert.rejects(attach, rejected(409));
+  state.operation.payslipContext.expectedStatus = "published";
+  state.payslip.currentVersion = 3;
+  state.payslip.versions = [{ number: 3, file }];
+  await assert.rejects(attach, rejected(409));
+  state.payslip.currentVersion = 2;
+  state.payslip.versions = [
+    { number: 1, file },
+    { number: 2, file: { ...file, storageKey: "cld:v1:test:payslip:22222222-2222-4222-8222-222222222222" } },
+  ];
+  await assert.rejects(attach, rejected(409));
+  assert.equal(state.operation.state, "ready");
+  assert.equal(state.deletes, 0);
+});
