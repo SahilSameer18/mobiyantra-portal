@@ -366,9 +366,9 @@ Import feature routers in `src/app.js` and mount them on `apiRouter`. The router
 
 ## Current stage
 
-Implemented: health check, automatic organization lookup initialization, public signup, Admin registration approval, active-account login, current session lookup, refresh, logout, password recovery, eleven Leave APIs (eight core plus three attachments), four Holiday APIs, and fifteen Assets APIs.
+Implemented: health check, automatic organization lookup initialization, public signup, Admin registration approval, active-account login, current session lookup, refresh, logout, password recovery, eleven Leave APIs (eight core plus three attachments), four Holiday APIs, and nineteen Assets APIs (fifteen core plus four request-photo APIs).
 
-Assets supports categories, inventory, direct assignments, additional-equipment requests, repair and confirmed returns. It uses real Auth cookies, trusted mutation Origin checks and `Cache-Control: no-store`. See [Assets API](#assets-api) below. File uploads/photos, notifications and forced recovery from disabled/departed holders are outside this backend scope.
+Assets supports categories, inventory, direct assignments, additional-equipment requests, repair, confirmed returns and private repair/return photos. It uses real Auth cookies, trusted mutation Origin checks and `Cache-Control: no-store`. See [Assets API](#assets-api) below. Inventory/new-equipment photos, notifications and forced recovery from disabled/departed holders remain outside this scope.
 
 Leave and Holidays are mounted at `/api/leave` and `/api/holidays`. Both use the real `authenticate` middleware before module permission/ownership checks, and responses use `Cache-Control: no-store`. POST/PATCH/DELETE requests use the same trusted-origin check as Auth. Non-browser clients such as Postman can omit Origin and browser fetch-metadata headers.
 
@@ -376,7 +376,7 @@ To use them, log in at `POST /api/auth/login` and retain the `hrms_session` cook
 
 Automated integration tests use the main app, login-issued cookies and real JWT/session validation with simulated database calls. Real-account Postman/Atlas checks and MongoDB concurrency still need verification after this integration.
 
-Pending: employee profile and directory, Admin organization maintenance, attendance and corrections, shared Leave consumer exports, dashboard, calendar, reports, payslips, notifications, remaining file-storage module endpoints, real cleanup/recovery acceptance and scheduled jobs. File integration Phases 1–2 supply the foundation and Leave attachment endpoints; Assets request photos come in Phase 3.
+Pending: employee profile and directory, Admin organization maintenance, attendance and corrections, shared Leave consumer exports, dashboard, calendar, reports, payslips, notifications, profile/Payslip storage integration, actual provider-deletion acceptance and scheduled jobs. File integration Phases 1–3 implement shared storage, Leave attachments and Assets request photos. Phase 4 automated and non-deleting development checks passed; the user asked to keep live files and delegated the Postman-equivalent walkthrough to the agent.
 
 ## Leave attachments — integration Phase 2
 
@@ -400,6 +400,10 @@ Verification on 7 December: full backend suite **378 passed, 0 failed/skipped**,
 
 ## Assets API
 
+**File integration verification, 7 December 2026:** full suite 395 passed, 0 failed/skipped. Actual development MongoDB/Cloudinary and real cookie-authenticated HTTP requests covered PDF/PNG/JPG uploads with exact-byte private reads, owner/Admin/foreign scopes, simultaneous count/state races, transaction rollback, repair/return/reissue privacy, malformed/oversized/forged/repeated requests and refresh/logout. The run recorded 102 HTTP attempts, including intended denial responses and one reproduced/fixed live Mongoose array-validator context error; the affected upload passed after correction and a real Mongoose validator regression was added. All 111 fingerprinted preexisting business records were unchanged. Fictional test records/files and the expected tag-counter increment remain; no provider file or business record was deleted. The read-only recovery CLI passed.
+
+The user explicitly chose to keep files: actual provider replacement/removal/deletion and cleanup retries were not executed. Their lifecycle is tested with simulated dependencies; real positional MongoDB update paths also passed inside rolled-back transactions. There is no automatic cleanup worker. Unused confirmed candidates stay recorded for any future authorized recovery. Production deployment, A-owned profile/employment work and historical Leave-calendar policy remain separate.
+
 All paths below are relative to `/api/assets`. Employee self-service requires an active Employee account; Admin accounts use Admin operations. Bodies/queries reject unsupported fields. Services also check stored account state and ownership; never submit an actor ID to impersonate a caller.
 
 | Method | Path | Access | Body / purpose |
@@ -415,12 +419,18 @@ All paths below are relative to `/api/assets`. Employee self-service requires an
 | POST | `/requests` | Employee | `{ categoryId, description }`, one new item |
 | GET | `/requests/me` | Employee | Own request history |
 | GET | `/requests` | Admin | Request review list |
+| POST | `/requests/:id/photos` | Pending repair/return owner | One multipart `file`: JPG/PNG up to 2 MB; maximum two photos; 201 |
+| GET | `/requests/:id/photos/:photoId` | Original owner/Admin | Private retained image bytes; 200 |
+| PUT | `/requests/:id/photos/:photoId` | Pending repair/return owner | Replace selected photo with multipart `file`; 200 |
+| DELETE | `/requests/:id/photos/:photoId` | Pending repair/return owner | No body or empty JSON object; remove selected photo; 200 |
 | PATCH | `/requests/:id/cancel` | Employee owner | No body or `{}`, Pending only |
 | PATCH | `/requests/:id/decision` | Admin | `{ decision: "approved" or "rejected", remark? }`, Pending only |
 | PATCH | `/requests/:id/complete` | Admin | Approved only; stored-type body below |
 | POST | `/:id/requests` | Current Employee holder | `{ type: "repair" or "return", description }` |
 
 Completion bodies: new equipment `{ "assetId": "<available matching asset ID>" }`; repair no body or `{}`; physical return receipt `{ "received": true }`. False/missing/string receipt confirmation is invalid. Approval does not reserve or assign equipment. Repair completion preserves the holder; return completion atomically closes the captured assignment, releases the item and preserves history. Reissue creates a new assignment. MongoDB transaction support is required; there is no partial-success fallback.
+
+Photo writes return `{ success, message, data: { photos } }`. Each permitted photo is `{ _id, mimeType, sizeBytes, uploadedAt, url }`, with an authorized backend URL and no private locator/provider response. Core request views include safe `photos`, defaulting to an empty array. New-equipment/inventory photos are unsupported. No query/text fields are accepted on file routes. Closed requests retain read-only evidence for the original owner/Admin; later equipment holders cannot read previous photos. Invalid inputs are 400, oversized files 413, foreign/missing parent/photo 404, and state/count/stale conflicts 409. Repeated Pending removal is 404; closed mutations are 409. Photo replacement preserves its local ID and other photos. Provider streaming uses safe headers and bounded error/disconnect handling. Reference/journal transactions and exact database predicates protect races; provider I/O stays outside retries. Explicit Query context is required for Mongoose's atomic photo-array validators. Cleanup failure after a confirmed mutation preserves success and durable retry work.
 
 Lists use `page=1`, `limit=20` (maximum 100). Inventory supports literal case-insensitive `search` over name/tag/serial, `categoryId`, `assignmentStatus=available|assigned`, and current-holder `employeeId`; available plus employee filter is invalid. Request lists support `type=new|repair|return`, status and category; Admin may additionally filter employee. An omitted request type includes all three. Own-equipment queries accept only page/limit.
 

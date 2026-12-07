@@ -1,3 +1,5 @@
+import { AppError } from '../../utils/AppError.js';
+import { checkAssetPhotoAccess, saveAssetPhoto, removeAssetPhoto, readAssetPhoto } from './asset-photo.service.js';
 import {
   listAssetCategories, createAssetCategory, updateAssetCategory,
   createAsset, listAssets, updateAsset,
@@ -5,6 +7,46 @@ import {
   createAssetRequest, listOwnAssetRequests, listAssetRequests, cancelAssetRequest, decideAssetRequest, completeAssetRequest,
   createAssignedAssetRequest,
 } from "./asset.service.js";
+
+function validatePhotoRequest(req, remove = false) {
+  const hasBody = Boolean(req.get('Transfer-Encoding')) || Number(req.get('Content-Length') ?? 0) > 0;
+  if (Object.keys(req.query).length || (remove && ((hasBody && req.body === undefined)
+      || (req.body !== undefined && (!req.body || typeof req.body !== 'object' || Array.isArray(req.body) || Object.keys(req.body).length))))) {
+    throw new AppError('Request photo endpoints do not accept extra fields', 400);
+  }
+}
+export const requireWritablePhoto = async (req, res, next) => {
+  validatePhotoRequest(req);
+  await checkAssetPhotoAccess({ actorId: req.user.id, requestId: req.params.id, photoId: req.params.photoId, write: true });
+  next();
+};
+export const uploadRequestPhoto = async (req, res) => {
+  const abort = new AbortController(); res.once('close', () => abort.abort());
+  const data = await saveAssetPhoto({ actorId: req.user.id, requestId: req.params.id,
+    photoId: req.params.photoId, buffer: req.uploadedFile.buffer }, { signal: abort.signal });
+  if (!res.destroyed) res.status(req.params.photoId ? 200 : 201).json({ success: true, message: 'Request photo saved', data });
+};
+export const deleteRequestPhoto = async (req, res) => {
+  validatePhotoRequest(req, true);
+  const data = await removeAssetPhoto({ actorId: req.user.id, requestId: req.params.id, photoId: req.params.photoId });
+  res.json({ success: true, message: 'Request photo removed', data });
+};
+export const downloadRequestPhoto = async (req, res, next) => {
+  validatePhotoRequest(req);
+  const abort = new AbortController(); res.once('close', () => abort.abort());
+  try {
+    const file = await readAssetPhoto({ actorId: req.user.id, requestId: req.params.id, photoId: req.params.photoId }, { signal: abort.signal });
+    if (file.stream.errored) throw file.stream.errored;
+    res.set({ 'Content-Type': file.mimeType, 'Content-Length': String(file.sizeBytes), 'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff', 'Content-Disposition': `inline; filename="asset-photo.${file.mimeType === 'image/jpeg' ? 'jpg' : 'png'}"` });
+    file.stream.once('error', error => {
+      if (res.destroyed) return;
+      if (!res.headersSent) for (const header of ['Content-Type', 'Content-Length', 'Content-Disposition']) res.removeHeader(header);
+      next(error);
+    });
+    file.stream.pipe(res);
+  } catch (error) { if (!res.destroyed) next(error); }
+};
 
 export const getCategories = async (req, res) => {
   const result = await listAssetCategories({ actorId: req.user.id, query: req.query });

@@ -1,9 +1,11 @@
 import { Router } from "express";
 import { requireAdmin } from "../../middlewares/authenticate.js";
+import { createSingleFileUpload } from '../../middlewares/upload.js';
 import {
   getCategories, addCategory, editCategory, addAsset, getAssets, editAsset, addAssignment, getOwnAssets,
   addEquipmentRequest, getOwnRequests, getRequests, cancelEquipmentRequest, decideEquipmentRequest, completeEquipmentRequest,
   addAssignedAssetRequest,
+  requireWritablePhoto, uploadRequestPhoto, downloadRequestPhoto, deleteRequestPhoto,
 } from "./asset.controller.js";
 
 export const assetRouter = Router();
@@ -29,6 +31,18 @@ assetRouter.get("/requests/me", getOwnRequests);
 
 // GET /api/assets/requests: Admin filters and reviews equipment requests.
 assetRouter.get("/requests", requireAdmin, getRequests);
+
+// POST /api/assets/requests/:id/photos: Pending repair/return owner adds one photo, maximum two.
+assetRouter.post('/requests/:id/photos', requireWritablePhoto, createSingleFileUpload('assetRequestPhoto'), uploadRequestPhoto);
+
+// GET /api/assets/requests/:id/photos/:photoId: active original owner/Admin reads retained evidence.
+assetRouter.get('/requests/:id/photos/:photoId', downloadRequestPhoto);
+
+// PUT /api/assets/requests/:id/photos/:photoId: Pending owner replaces only the selected photo.
+assetRouter.put('/requests/:id/photos/:photoId', requireWritablePhoto, createSingleFileUpload('assetRequestPhoto'), uploadRequestPhoto);
+
+// DELETE /api/assets/requests/:id/photos/:photoId: Pending owner removes only the selected photo.
+assetRouter.delete('/requests/:id/photos/:photoId', deleteRequestPhoto);
 
 // PATCH /api/assets/requests/:id/cancel: Employee owner cancels a Pending request.
 assetRouter.patch("/requests/:id/cancel", cancelEquipmentRequest);

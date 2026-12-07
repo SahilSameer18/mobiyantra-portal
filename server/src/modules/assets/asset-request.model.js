@@ -27,7 +27,12 @@ const requestSchema = new mongoose.Schema(
       type: [photoSchema], default: [], select: false,
       validate: [
         { validator: (photos) => photos.length <= 2, message: "A request may have at most two photos" },
-        { validator: function (photos) { return photos.length === 0 || ['repair', 'return'].includes(this.type); }, message: "Only repair/return requests support photos" },
+        { validator: function (photos) {
+          // Updates need explicit Query context and a repair/return-only filter.
+          const type = this instanceof mongoose.Query ? this.getFilter().type : this?.type;
+          return photos.length === 0 || ['repair', 'return'].includes(type)
+            || (Array.isArray(type?.$in) && type.$in.length > 0 && type.$in.every(value => ['repair', 'return'].includes(value)));
+        }, message: "Only repair/return requests support photos" },
         { validator: (photos) => photos.every((photo) => ['image/jpeg', 'image/png'].includes(photo.mimeType) && photo.sizeBytes <= 2 * 1024 * 1024), message: "Invalid request photo" },
       ],
     },

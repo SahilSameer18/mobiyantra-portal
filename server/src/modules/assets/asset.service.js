@@ -22,6 +22,7 @@ import {
   parseAssignedAssetRequestInput,
 } from "./asset.validation.js";
 import { AppError } from "../../utils/AppError.js";
+import { serializeRequestPhotos } from './asset-photo.service.js';
 
 const checkAccount = async (actorId, adminOnly = false) => {
   if (!mongoose.isObjectIdOrHexString(actorId)) throw new AppError("Invalid account ID", 400);
@@ -398,7 +399,7 @@ const ensureRequestIndexes = async () => {
   }
 };
 
-const requestFields = "employeeId type categoryId description status decidedBy decidedAt remark cancelledAt assetId assignmentId completedBy completedAt createdAt updatedAt";
+const requestFields = "employeeId type categoryId description status decidedBy decidedAt remark cancelledAt assetId assignmentId completedBy completedAt createdAt updatedAt +photos";
 const toRequestResponse = (request, category) => ({
   _id: request._id,
   employeeId: request.employeeId,
@@ -406,6 +407,7 @@ const toRequestResponse = (request, category) => ({
   categoryId: request.categoryId,
   category: category ? { _id: category._id, name: category.name, isActive: category.isActive } : null,
   description: request.description,
+  photos: serializeRequestPhotos(request.photos, request._id),
   status: request.status,
   decidedBy: request.decidedBy ?? null,
   decidedAt: request.decidedAt ?? null,
