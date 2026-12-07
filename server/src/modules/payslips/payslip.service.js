@@ -227,6 +227,20 @@ export async function publishPayslip(
           409,
         );
       }
+      // Serialize publication with employment changes. A snapshot read alone
+      // would allow the old company to be saved after a concurrent transfer.
+      const guardedEmployee = await Employee.findOneAndUpdate(
+        {
+          _id: employeeId,
+          role: "employee",
+          status: { $in: ["active", "disabled"] },
+          company: employee.company,
+        },
+        { $inc: { __v: 1 } },
+        { session, returnDocument: "after" },
+      );
+      if (!guardedEmployee)
+        throw new AppError("Employee changed during Payslip publication", 409);
       const company = await Company.findById(employee.company)
         .select("name")
         .session(session)

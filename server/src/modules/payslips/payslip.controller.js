@@ -27,26 +27,28 @@ export const publishPayslipHandler = async (req, res) => {
 };
 
 export const listMyPayslipsHandler = async (req, res) => {
-  const data = await listMyPayslips({
+  const { payslips, pagination } = await listMyPayslips({
     actorId: req.user.id,
     query: req.query,
   });
   res.json({
     success: true,
     message: "Payslips retrieved",
-    data,
+    data: payslips,
+    pagination,
   });
 };
 
 export const listAdminPayslipsHandler = async (req, res) => {
-  const data = await listAdminPayslips({
+  const { payslips, pagination } = await listAdminPayslips({
     actorId: req.user.id,
     query: req.query,
   });
   res.json({
     success: true,
     message: "Payslips retrieved",
-    data,
+    data: payslips,
+    pagination,
   });
 };
 

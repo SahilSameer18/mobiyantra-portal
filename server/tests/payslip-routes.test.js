@@ -107,6 +107,8 @@ function setup(t) {
     objects: new Map(),
     inside: false,
     failCreatePayslip: false,
+    recipientGuards: [],
+    afterUpload: null,
   };
   const session = { inTransaction: () => state.inside };
 
@@ -135,13 +137,22 @@ function setup(t) {
   t.mock.method(Employee, "findById", (id) =>
     query(() => accounts.get(String(id)) ?? null),
   );
-  t.mock.method(Employee, "findOneAndUpdate", async (filter) => {
+  t.mock.method(Employee, "findOneAndUpdate", async (filter, update, options) => {
     const acc = accounts.get(String(filter._id));
     if (
       acc &&
       (!filter.role || acc.role === filter.role) &&
-      (!filter.status || acc.status === filter.status)
+      (!filter.status || (filter.status.$in
+        ? filter.status.$in.includes(acc.status)
+        : acc.status === filter.status)) &&
+      (!filter.company || String(acc.company) === String(filter.company))
     ) {
+      if (filter.role === "employee") {
+        assert.equal(state.inside, true);
+        assert.equal(options.session, session);
+        assert.equal(update.$inc.__v, 1);
+        state.recipientGuards.push(String(acc._id));
+      }
       return acc;
     }
     return null;
@@ -242,6 +253,7 @@ function setup(t) {
     stream.on("finish", () => {
       const bytes = Buffer.concat(chunks);
       state.objects.set(options.public_id, bytes);
+      state.afterUpload?.(accounts);
       callback(null, {
         public_id: options.public_id,
         resource_type: "raw",
@@ -360,6 +372,48 @@ test("failed DB save after upload abandons the ready FileOperation without leavi
   assert.equal(op.state, "cleanup");
 });
 
+test("publication guards the recipient in its save transaction, including disabled recipients", async (t) => {
+  const s = setup(t);
+  const base = await serverFor(t);
+  for (const employeeId of [empId, disabledEmpId]) {
+    const res = await fetch(`${base}/api/payslips`, {
+      method: "POST",
+      headers: { Cookie: s.cookie(adminId), Origin: "http://localhost:5173" },
+      body: pdfForm({ employeeId }),
+    });
+    assert.equal(res.status, 201);
+    assert.ok(s.recipientGuards.includes(employeeId));
+  }
+});
+
+test("recipient eligibility is rechecked after upload and a rejected candidate is not published", async (t) => {
+  const s = setup(t);
+  const base = await serverFor(t);
+  s.afterUpload = (accounts) => { accounts.get(empId).status = "pending"; };
+  const res = await fetch(`${base}/api/payslips`, {
+    method: "POST",
+    headers: { Cookie: s.cookie(adminId), Origin: "http://localhost:5173" },
+    body: pdfForm(),
+  });
+  assert.equal(res.status, 409);
+  assert.equal(s.payslips.length, 0);
+  assert.equal([...s.operations.values()][0].state, "cleanup");
+});
+
+test("empty and out-of-range Payslip lists keep array data and top-level pagination", async (t) => {
+  const s = setup(t);
+  const base = await serverFor(t);
+  for (const [path, actorId] of [["/me", empId], ["", adminId]]) {
+    const res = await fetch(`${base}/api/payslips${path}?page=3&limit=2`, {
+      headers: { Cookie: s.cookie(actorId) },
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.deepEqual(body.data, []);
+    assert.deepEqual(body.pagination, { page: 3, limit: 2, total: 0, totalPages: 0 });
+  }
+});
+
 test("GET /me, GET /, GET /:id, and GET /:id/file enforce owner/Admin visibility, headers, and disposition", async (t) => {
   const s = setup(t);
   const base = await serverFor(t);
@@ -386,15 +440,18 @@ test("GET /me, GET /, GET /:id, and GET /:id/file enforce owner/Admin visibility
   });
   assert.equal(myList.status, 200);
   const myJson = await myList.json();
-  assert.equal(myJson.data.payslips.length, 1);
-  assert.equal(myJson.data.payslips[0]._id, id1);
+  assert.equal(myJson.data.length, 1);
+  assert.equal(myJson.data[0]._id, id1);
+  assert.deepEqual(myJson.pagination, { page: 1, limit: 20, total: 1, totalPages: 1 });
 
   // Admin list sees both (including withdrawn)
   const adminList = await fetch(`${base}/api/payslips?employeeId=${empId}`, {
     headers: { Cookie: s.cookie(adminId) },
   });
   assert.equal(adminList.status, 200);
-  assert.equal((await adminList.json()).data.payslips.length, 2);
+  const adminJson = await adminList.json();
+  assert.equal(adminJson.data.length, 2);
+  assert.deepEqual(adminJson.pagination, { page: 1, limit: 20, total: 2, totalPages: 1 });
 
   // Foreign employee gets 404 on detail & file
   const foreignDetail = await fetch(`${base}/api/payslips/${id1}`, {
