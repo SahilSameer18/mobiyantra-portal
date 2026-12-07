@@ -1,3 +1,4 @@
+import { withTestActor } from "./helpers/auth.js";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import test from "node:test";
@@ -128,7 +129,7 @@ test("submission counts Monday/Friday, excludes closures, and creates pending wi
   assert.equal(leave.decidedBy, null);
   assert.equal(Object.hasOwn(leave, "__v"), false);
   assert.deepEqual(Object.keys(leave).sort(), [
-    "_id", "employeeId", "type", "startDate", "endDate", "reason", "days", "status",
+    "_id", "employeeId", "type", "startDate", "endDate", "reason", "attachment", "days", "status",
     "decidedBy", "decidedAt", "remark", "createdAt", "updatedAt",
   ].sort());
 });
@@ -188,7 +189,7 @@ test("POST route creates own pending request and rejects bad input or missing id
   let actor = { id: employeeId, role: "employee" };
   const app = express();
   app.use(express.json());
-  app.use((req, res, next) => { req.user = actor; next(); });
+  app.use(withTestActor(() => actor));
   app.use("/api/leave", leaveRouter);
   app.use(errorHandler);
   const server = app.listen(0, "127.0.0.1");

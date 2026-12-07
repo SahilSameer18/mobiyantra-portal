@@ -4,11 +4,14 @@ import { env } from "./src/config/env.js";
 import { startAutoPunchOut } from "./src/modules/attendance/attendance.auto-punch-out.js";
 import { startLoginStatusSync } from "./src/modules/auth/auth.login-status.js";
 import { initializeOrganizationOptions } from "./src/modules/organizations/organizations.service.js";
+import { Payslip } from "./src/modules/payslips/payslip.model.js";
 
 try {
   // The signup dropdowns must be ready before requests are accepted.
   await connectDB();
   await initializeOrganizationOptions();
+  // Concurrent publications rely on the monthly unique index, including on a fresh database.
+  await Payslip.init();
   const server = app
     .listen(env.PORT, () => {
       console.log(`Server is running on port ${env.PORT}`);

@@ -8,6 +8,11 @@ import { attendanceRouter } from './modules/attendance/attendance.routes.js';
 import { authRouter } from './modules/auth/auth.routes.js';
 import { employeeRouter } from './modules/employees/employee.routes.js';
 import { organizationsRouter } from './modules/organizations/organizations.routes.js';
+import { authenticate, noStore, requireTrustedOrigin } from './middlewares/authenticate.js';
+import { leaveRouter } from './modules/leave/leave.routes.js';
+import { holidayRouter } from './modules/holidays/holiday.routes.js';
+import { assetRouter } from './modules/assets/asset.routes.js';
+import { payslipRouter } from './modules/payslips/payslip.routes.js';
 
 const app = express();
 const apiRouter = express.Router();
@@ -25,6 +30,18 @@ apiRouter.use('/auth', authRouter);
 apiRouter.use('/employees', employeeRouter);
 apiRouter.use('/organizations', organizationsRouter);
 apiRouter.use('/attendance', attendanceRouter);
+
+// Browser reads may omit Origin. Mutations use the same origin checks as Auth.
+const requireTrustedMutationOrigin = (req, res, next) => {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+  return requireTrustedOrigin(req, res, next);
+};
+
+// Authenticate before module context/ownership checks; never cache private responses.
+apiRouter.use('/leave', noStore, authenticate, requireTrustedMutationOrigin, leaveRouter);
+apiRouter.use('/holidays', noStore, authenticate, requireTrustedMutationOrigin, holidayRouter);
+apiRouter.use('/assets', noStore, authenticate, requireTrustedMutationOrigin, assetRouter);
+apiRouter.use('/payslips', noStore, authenticate, requireTrustedMutationOrigin, payslipRouter);
 
 // A simple endpoint to check that the server is responding.
 apiRouter.get('/health', (req, res) => {

@@ -248,9 +248,11 @@ The current health endpoint deliberately returns only `success` and `message`. F
 | Attendance summary | `status` | `not_punched_in`, `punched_in`, `completed` |
 | Leave request | `type` | `paid`, `permission` |
 | Leave request | `status` | `pending`, `approved`, `rejected`, `cancelled` |
-| Asset request | `type` | `repair`, `return` |
+| Asset request | `type` | `new`, `repair`, `return` |
 | Asset request | `status` | `pending`, `approved`, `rejected`, `completed`, `cancelled` |
 | Holiday | `officeClosed` | Boolean; a listed holiday is not automatically an office closure |
+
+Assets contract synchronized with the implemented backend on 3 December 2026: the project lead owns Assets. See the [fifteen endpoint contracts](../server/README.md#assets-api). New requests capture employee/category; repair/return requests additionally capture the current asset/assignment. Completion uses the stored type: new accepts `{ assetId }`, repair accepts no fields, return requires `{ received: true }`. All completion actors/times are server-owned; receipt closes only the captured assignment and retains its historical links. Earlier planning assignments elsewhere in this document do not override this current Assets contract.
 
 Attendance summary status is derived from the daily session; it is not a full-day/half-day/late/absent classification. Before punch-in, no attendance record is required just to represent `not_punched_in`.
 

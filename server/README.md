@@ -30,6 +30,241 @@ Edit your local `.env`:
 
 For Atlas, configure a database user and network access for the machine running the server. Keep real credentials in `.env`, which is ignored by Git. Commit only placeholder settings in `.env.example`.
 
+## Private file storage setup
+
+Cloudinary configuration is available; module upload/download APIs are not implemented yet. Set `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY` and `CLOUDINARY_API_SECRET` together in local `server/.env`. With all three absent/blank, existing modules still start; partial configuration fails without printing values. Use a dedicated Media Library User application key, not a shared Root/Master Admin key. The official `cloudinary` SDK handles provider signing.
+
+Objects are intended for `portal/<NODE_ENV>` folders. A restricted key needs folder permissions: Cloudinary currently assigns API-key folder roles through its Admin API, not the Console. For this one-time step only, supply a separate administrative key as `CLOUDINARY_SETUP_API_KEY` and `CLOUDINARY_SETUP_API_SECRET` locally, then run from the project root:
+
+```powershell
+node server/scripts/setup-storage-folder.js --grant-folder-access
+```
+
+The setup tool creates/finds only `portal/<NODE_ENV>` and grants the application key the folder Manager role, needed for upload/read and later file deletion. It does not grant global Master Admin or delete data. Remove the two setup variables afterward; never put them in deployment configuration. The runtime client only uses the three regular settings. Setup success must still be verified on the actual account.
+
+On free Cloudinary environments, enable **Allow delivery of PDF and ZIP files** under Security if required. Enabling PDF delivery alone is not access control. The intended application design uses protected objects and backend-authorized reads; no permanent public payslip URLs. See [Cloudinary access controls](https://cloudinary.com/documentation/control_access_to_media) and [API-key folder permissions](https://cloudinary.com/documentation/permissions_assign_roles_api#assign_folder_roles_via_the_admin_api).
+
+Explicit live verification (creates and retains up to two tiny fictional files, never connects to MongoDB):
+
+```powershell
+node server/scripts/verify-storage.js --upload-test-files
+```
+
+It checks protected PNG/raw-PDF byte delivery, unsigned original/public-path denial, and unsigned image-transform denial. Reports never include secrets or signed URLs. The probe is not a generic file-upload API or the final storage helpers. A failed probe is not live acceptance; retain its output to locate any created objects before an authorized cleanup. Use `--run-id=<previous UUID>` only to retry the same fictional run with unchanged fixtures; overwriting remains disabled.
+
+Development verification, 3 December 2026: configuration tests, the folder-scoped grant and actual authenticated PNG/raw-PDF upload/read proof passed. Signed reads returned exact bytes and expected MIME; unsigned original/public paths and image transformation were denied. Temporary administrative setup settings were removed locally. This verifies the provider setup, not application file routes or module ownership checks, which are not built yet. Fictional proof files are retained; no database changes were made.
+
+### Shared upload validation (Phase 3)
+
+`createSingleFileUpload(purpose, { allowedFields: [] })` from `src/middlewares/upload.js` returns route-scoped middleware. Mount it **after** real authentication, module permission/ownership checks and the trusted mutation Origin check. It is not mounted on any production route yet. One multipart file field named `file` is required; text fields are rejected unless explicitly allowlisted. Modules still validate the allowed fields' business values with their own schemas.
+
+The result is `req.uploadedFile = { buffer, mimeType, sizeBytes }`, validated from actual bytes. `validateFile({ buffer, purpose }, { signal })` from `src/utils/fileValidation.js` also provides internal revalidation for the private-upload helper. Header/filename validation is an early filter, not sufficient by itself.
+
+| Purpose | Accepted content | Maximum bytes |
+|---|---|---|
+| `profilePhoto` | Decodable JPG/JPEG or PNG; filename and declared MIME must agree | 2,097,152 |
+| `payslip` | Parseable, unencrypted PDF with at least one page | 5,242,880 |
+| `leaveAttachment` | Decodable JPG/JPEG/PNG or parseable unencrypted PDF | 5,242,880 |
+| `assetRequestPhoto` | Decodable JPG/JPEG or PNG | 2,097,152 |
+
+Exact limits are accepted. Empty files, spoofed/mismatched content, unsupported types, extra files, malformed multipart input and unexpected/repeated fields return 400; oversize files return 413. JSON/base64 and client-provided remote URLs are not supported upload inputs. Only allowlisted purposes are enabled.
+
+Technical guards: two active uploads per process (held until response completion/close), 20 attempts per IP per 15 minutes per middleware instance, a 30-second total request budget, at most eight allowlisted text fields with 1,024 bytes each, 50-byte field names, a 16-million-pixel image limit and a 10-second parser-worker budget. Busy slots return 503 and rate limiting returns 429; the request budget closes a stalled connection. Configure trusted proxies correctly at deployment before relying on IP limits. Limits are process-local, not a distributed global quota.
+
+The user approved `multer` for bounded multipart reception, `sharp` for image decoding, and `pdf-lib` for PDF structural parsing. Parsing runs in a worker with a 64 MB old-generation JavaScript heap budget; this is not a total native-memory cap. Files are not rewritten, sanitized or malware-scanned. These checks detect invalid content supported by the decoders; they do not establish that every PDF stream/action is safe or render every page. Do not describe accepted files as malware-free.
+
+Automated verification covers the middleware through a test-only Express route with simulated identities, actual multipart parsing and real local decoders. It does not verify profile/Payslip routes, real cookie integration for those unbuilt routes, or a deployed upload flow. No provider/database calls are made by this layer.
+
+### Private upload helper (Phase 4)
+
+`uploadPrivateFile({ buffer, purpose }, { signal } = {})` from `src/utils/fileStorage.js` is implemented. After module authorization, pass only the file Buffer and a server-selected `profilePhoto` or `payslip` purpose. The helper reuses content/size validation and streams to Cloudinary using a fresh UUID, purpose/environment folder, authenticated delivery and `overwrite: false`. No new package, route, model or database write is involved.
+
+The result is exactly `{ storageKey, mimeType, sizeBytes }`, returned only after the provider confirms the expected ID, resource/delivery type, byte count and applicable format. `storageKey` is an internal `cld:v1:<environment>:<purpose>:<uuid>` reference. Save it in the owning module's private metadata, never expose it or the provider response as employee-facing JSON. A successful upload alone does not mean the module record has been saved.
+
+Provider failures/inconsistent results return safe 502 errors, provider deadlines 504, absent configuration 503, and input/size errors retain their validation status. Each upload has a 15-second deadline and dedicated HTTPS agent; cancellation/timeout destroys its local stream/connections. It makes no automatic retry or deletion. Even after cancellation/timeout an object might already exist remotely, so a sanitized operation correlation is logged on a best-effort basis for later investigation. Database save/old-file cleanup belongs to Phase 6 integration.
+
+Explicit helper verification (creates and retains three tiny fictional PNG/PDF/JPEG objects; no MongoDB connection):
+
+```powershell
+node server/scripts/verify-storage.js --upload-test-files --use-upload-helper
+```
+
+The helper generates fresh IDs; `--run-id` cannot be combined with this mode. Development acceptance on 3 December 2026 passed actual helper uploads, metadata checks, exact signed read bytes/MIME, unsigned original/public-path denial and unsigned image-transform denial. Provider error/timeout/cancellation paths were tested with simulated responses, not deliberately failed live uploads. Protected reading is implemented below; deletion, application file routes and module ownership integration remain later phases.
+
+### Protected file reader (Phase 5)
+
+`openPrivateFile(metadata, { signal } = {})` in `src/utils/fileStorage.js` returns `{ stream, mimeType, sizeBytes }`. **Authorize the module record before calling it.** Pass a plain object containing only its selected `{ storageKey, mimeType, sizeBytes }`; omit MongoDB subdocument bookkeeping such as `_id`. Never accept this metadata directly from the client. A storage key is not an access token.
+
+The reader validates the v1 locator's current environment, supported purpose, generated UUID, MIME and positive integer size within the upload limit. Invalid stored metadata fails with 500 before provider access. It signs an authenticated, 60-second provider download URL internally and requests only the expected HTTPS Cloudinary API destination, without redirects or decompression. It returns no provider URL/response headers.
+
+Before opening, it checks status, MIME, encoding and Content-Length when supplied. While streaming it enforces actual bytes and exact expected EOF, including chunked bodies. A 15-second total deadline covers connection, headers and body consumption; cancellation or destroying an unused stream closes its owned request/response/agent. Consume/pipe the stream promptly; simply receiving it does not complete a read.
+
+Missing provider objects return a generic 404; provider permissions, redirects, network/content errors map to 502, deadlines to 504, and missing configuration to 503. Once the helper has returned, later failures are **stream errors**, not a second promise rejection. Already-sent file bytes cannot be replaced by a JSON error.
+
+Controller recipe, to be adopted by the consuming module after real Auth/record authorization (no production endpoint is mounted by storage):
+
+```js
+const abort = new AbortController();
+res.once('close', () => abort.abort());
+res.set({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+const forward = (error) => {
+  if (res.destroyed) return;
+  if (!res.headersSent) {
+    for (const name of ['Content-Type', 'Content-Length', 'Content-Disposition']) {
+      res.removeHeader(name);
+    }
+  }
+  next(error); // Shared handler forwards errors after headers so Express closes.
+};
+try {
+  const file = await openPrivateFile(metadata, { signal: abort.signal });
+  if (file.stream.errored) throw file.stream.errored;
+  const image = file.mimeType !== 'application/pdf';
+  const name = image
+    ? (file.mimeType === 'image/jpeg' ? 'profile.jpg' : 'profile.png')
+    : 'payslip.pdf';
+  res.set({
+    'Content-Type': file.mimeType,
+    'Content-Length': String(file.sizeBytes),
+    'Content-Disposition': `${image ? 'inline' : 'attachment'}; filename="${name}"`,
+  });
+  file.stream.once('error', forward);
+  file.stream.pipe(res);
+} catch (error) { forward(error); }
+```
+
+The documented recipe is exercised in a test-only Express server with simulated access rules: safe headers, denial before provider requests, pre-header JSON errors, interrupted transfers and browser disconnects. It does not prove future profile/Payslip routes' real cookie/database permissions. Use only the trusted headers above, never forward provider cookies/location or put employee information into filenames.
+
+Read-only provider verification can reuse the earlier fictional fixtures. Supply a local JSON array with their three exact metadata objects (PNG/PDF/JPEG) and run from the project root:
+
+```powershell
+node server/scripts/verify-storage.js --read-existing-files=path/to/local-fixture-metadata.json
+```
+
+This mode compares the new reader's bytes/MIME with known fictional fixtures and checks unsigned-access denial separately. It refuses upload/run-ID options, performs no uploads/deletions or database operations, and must not be pointed at real employee records. Development proof on 3 December 2026 passed for the three existing Phase 4 objects without creating more files. Fault/deadline/controller cases were tested with simulated provider streams.
+
+### Exact deletion and replacement safety (Phase 6)
+
+`deletePrivateFile(metadata, { signal } = {})` in `src/utils/fileStorage.js` deletes one **module-authorized, confirmed-unused** object. It reuses the same plain metadata/current-environment v1 locator checks as the reader; it does not decide ownership, retention, references or eligibility. Never pass a client-selected storage key as authority.
+
+It calls the SDK's exact-ID destroy operation with authenticated delivery, derived image/raw type, PDF ID suffix where applicable and `invalidate: true`. Only `result: 'ok'` yields `{ deleted: true }`; confirmed `result: 'not found'` yields `{ deleted: false }`. Other responses/provider failures are safe 502 errors, deadlines 504, missing configuration 503 and invalid stored metadata 500 before a provider call. Cancellation is a safe failure, not confirmation of deletion.
+
+The request has a dedicated agent and a 15-second absolute/provider deadline, with settle-once and late-callback protection. It does not retry, bulk-delete, scan folders, clear database references or create a queue. A timeout can occur after remote deletion; recheck eligibility before any retry. Invalidation is not instant erasure of already-delivered copies. Diagnostic logging is best effort; logging failure cannot replace the original deletion error.
+
+Replacement/removal integration belongs to the module owner. An executable **test-only** recipe and simulated conditional-reference store are in [file-storage tests](tests/file-storage.test.js); they must not be imported as production services. Apply these steps to the actual authorized model operation:
+
+1. Load the permitted current reference, validate/upload a fresh candidate and keep the old file available.
+2. Conditionally save the candidate only if the exact expected reference still matches (including an initial null) and the account/record is still eligible. Use the module's actual model and permissions; never reuse a storage key for a new object or share one object across owning records under this recipe.
+3. A confirmed matching save is business success. Then clean up the superseded old object. A confirmed no-match is a conflict; only that operation's confirmed-unused candidate is eligible for cleanup.
+4. If a write throws with unknown commit outcome, retain both objects. An authoritative read that positively confirms the fresh candidate can establish the desired saved state. Seeing old/null/another reference, or a failed/stale read-back, does **not** prove a pending write cannot commit later; defer cleanup until that uncertainty is resolved.
+5. Removal conditionally clears the expected reference first, then deletes the confirmed-unreferenced object. A stale remove must not delete the newer photo/document. Module-specific repeat-action response policy remains the module owner's decision.
+6. Cleanup failure after a saved change must not make the API report that change as failed. Retain an internal cleanup item with safe locator/MIME/size/stage information. If cleanup recording also fails, preserve the business outcome and surface an internal recovery limitation; do not invent durable delivery or expose cleanup metadata to employee-facing JSON.
+
+Manual retry must first establish that the associated uncertain write has a terminal/resolved outcome, then recheck current references and module retention/eligibility. A current-reference check alone cannot settle a still-pending write. Stop if the check is unavailable or the object is current. Already-absent deletion is safe to repeat after those checks.
+
+Reliable retention of cleanup work is a **module rollout dependency**. The original helper work added no persistent cleanup mechanism; the approved Leave/Assets journal below now supplies the shared foundation. Its consuming routes and real database/provider verification remain pending. Payslip publication/replacement/deletion/retention policies remain undecided. A still owns actual Employee/profile mutations.
+
+### Leave/Assets file foundation — integration Phase 1
+
+Shared validation/upload/read/delete support now accepts `leaveAttachment` (PDF/JPEG/PNG, maximum 5,242,880 bytes) and `assetRequestPhoto` (JPEG/PNG, maximum 2,097,152 bytes). Resource type follows validated MIME: PDF is authenticated raw with a `.pdf` public-ID suffix; images are authenticated image resources. Existing profilePhoto/payslip v1 locators remain compatible. No package or environment setting was added.
+
+Leave has one optional private `attachment`; AssetRequest has private `photos` (maximum two, repair/return only). Both are excluded from ordinary queries. Old records default to null/empty without migration. Stored metadata is `{ storageKey, mimeType, sizeBytes, uploadedAt }`, with a generated local `_id` for each photo. Future module serializers must map permitted fields explicitly; none of these provider keys belongs in public JSON. These fields do not add HTTP file endpoints yet.
+
+The approved `FileOperation` model in `src/modules/storage/` records intent before upload, target/owner, generated operation UUID, validated metadata and expected previous keys. It has no TTL. Internal service calls are:
+
+- `startFileUpload({ actorId, module, requestId, buffer }, { signal })`: module is `leave` or `assets`. Rechecks active employee ownership/Pending state and durably saves intent, then uploads outside the transaction. Returns the operation ID, file metadata and old-key snapshot. The module must check route eligibility before receiving multipart bytes, then conditionally commit the reference against that snapshot/status/count.
+- `confirmFileAttached({ id, actorId, session })`: call after the reference write in the **same transaction**. Verifies owner, Pending state and matching confirmed metadata; marks ready -> attached. All errors must abort that transaction.
+- `scheduleFileCleanup({ id, actorId, session })`: call in the transaction that removes/replaces an attached reference. Rechecks absence and active owner/Pending state before marking cleanup. Only confirmed ready candidates may be abandoned after a request closes. All errors must abort the reference transaction. No old key may be shared/reused or reattached once cleanup begins.
+- `processFileCleanup({ id })`: exact eligible operation only; rechecks target references and claims a 60-second lease transactionally, deletes outside transaction retries, then records deleted/already absent or retryable failure. A missing parent, current reference or unresolved upload is held. Failed recording leaves a recoverable lease. Consumers must preserve a confirmed successful business save if later cleanup fails.
+
+Recovery commands, run from the project root using the existing configured database:
+
+```powershell
+npm --prefix server run file:recovery -- --list
+npm --prefix server run file:recovery -- --id=<operation-UUID>
+npm --prefix server run file:recovery -- --confirm-upload --id=<operation-UUID>
+npm --prefix server run file:recovery -- --queue-cleanup --id=<operation-UUID>
+npm --prefix server run file:recovery -- --retry-delete --id=<operation-UUID>
+```
+
+Replace the placeholder UUID before running. No arguments means bounded read-only inspection (oldest 20 non-deleted operations, current environment, safe states/IDs only). `--confirm-upload` consumes a complete bounded private read before uploading/unknown -> ready; absent/failed reads keep the unresolved state. It cannot confirm that a business reference committed. `--queue-cleanup` transactionally abandons only a ready, unreferenced candidate. Neither command deletes bytes. **`--retry-delete` deletes the exact eligible provider object**; obtain authorization for that specific disposable object before running it. It cannot delete attached/unknown/ready files or historical evidence. No automatic sweep, scheduler, database drop or new phase database is introduced.
+
+Transaction fencing resolves the dangerous late-commit case: reference attachment and ready -> attached must commit together; ready -> cleanup writes the same operation document. They cannot both win. Seeing an old parent reference alone is never sufficient. If upload acknowledgement is uncertain, uploading/unknown remains held until a full read confirms existence; it is never automatically timed out into deletion. Provider I/O is outside transaction callbacks. Read/upload/delete helper inputs remain plain three-field metadata, omitting subdocument timestamps/IDs.
+
+Phase 1 supplied the local foundation. Phase 2 now connects Leave routes/public file metadata as described below; Assets photo routes, true MongoDB races/rollback and new-purpose Cloudinary permissions/deletion remain integration acceptance work. Existing core request/status policies remain unchanged.
+
+Phase 6 deletion/failure and replacement/removal tests use simulated provider/database operations. **No live object was deleted**, including the earlier provider proof files. Actual Cloudinary deletion acceptance requires explicit approval for a named disposable object; real module writes, races, rollback and cleanup durability remain integration work.
+
+### Profile-picture handoff for A (Phase 7)
+
+**Handoff prepared; not sent or acknowledged. Profile-picture endpoints are not implemented in this checkout.** A owns the Employee routes/services, real account/ownership checks and conditional reference writes. The lead owns the shared middleware, storage helpers and later Payslips. Everyone active and signed in may view profile pictures across companies; this grants no access to unrelated private documents or another account's mutations.
+
+| Shared interface | What A uses it for |
+|---|---|
+| `createSingleFileUpload('profilePhoto')` | One multipart field named `file`; JPG/JPEG/PNG, up to 2,097,152 bytes; no text fields by default |
+| `uploadPrivateFile({ buffer, purpose }, { signal })` | Upload a fresh protected object and return private metadata; never save the Employee itself |
+| `openPrivateFile(metadata, { signal })` | Read an already-authorized stored photo as a bounded stream; use the controller recipe above |
+| `deletePrivateFile(metadata, { signal })` | Delete an exact confirmed-unused object after module eligibility/retention checks |
+| `validateFile({ buffer, purpose }, { signal })` | Internal validation when needed; uploadPrivateFile already revalidates actual bytes |
+
+Imports from an A-owned file under `server/src/modules/employees/`:
+
+```js
+import { createSingleFileUpload } from '../../middlewares/upload.js';
+import { uploadPrivateFile, openPrivateFile, deletePrivateFile } from '../../utils/fileStorage.js';
+```
+
+Required route order: real authentication -> module role/own-profile authorization -> trusted mutation Origin check -> upload middleware -> controller/service. Keep no-store responses, the existing error handler and actual stored account checks. Do not add another login implementation or fake actor headers.
+
+Upload mapping inside an already-authorized controller (fragment, **not a completed endpoint**):
+
+```js
+const abort = new AbortController();
+res.once('close', () => abort.abort());
+const candidate = await uploadPrivateFile({
+  buffer: req.uploadedFile.buffer,
+  purpose: 'profilePhoto', // Server choice; never read it from the upload form.
+}, { signal: abort.signal });
+// A must now perform the conditional Employee update and follow Phase 6's
+// confirmed/unknown-save cleanup rules. Upload success alone is not profile success.
+```
+
+Do not pass the whole req.uploadedFile object: it contains MIME/size fields that the upload helper deliberately does not accept as input. Take the Buffer reference before the middleware releases request-owned references at response completion. Passing the Buffer into the awaited call is sufficient; no extra byte copy is required.
+
+Select `+profilePhoto` only in an authorized Employee operation, then explicitly map its metadata:
+
+```js
+const metadata = employee.profilePhoto ? {
+  storageKey: employee.profilePhoto.storageKey,
+  mimeType: employee.profilePhoto.mimeType,
+  sizeBytes: employee.profilePhoto.sizeBytes,
+} : null;
+```
+
+Do not pass subdocument `_id`/Mongoose bookkeeping to the reader/deleter. Keep profilePhoto private in normal employee serialization. Return only the agreed backend photo URL field or null; field/path suggestions below require A's confirmation. A missing photo does not trigger a storage call. Decide whether the actual file route returns 404 for no photo; list/detail responses can keep a null URL. Do not create a public provider URL fallback.
+
+| Suggested API only — not working endpoints | Proposed use |
+|---|---|
+| `PUT /api/employees/me/photo` | Initial upload or replace the caller's own picture |
+| `DELETE /api/employees/me/photo` | Remove the caller's own picture reference, then eligible cleanup |
+| `GET /api/employees/:id/photo` | Signed-in viewing through the authorized backend reader |
+
+Before implementing these, A confirms the route names, URL response field, missing/repeated-removal behavior and permitted own-account operations. Reference writes must match the exact expected prior reference (including null) and current account eligibility. Never overwrite another competing update or delete a still-current/uncertain candidate. A cleanup failure after a confirmed save remains an internal recovery item, not a false profile-save failure. Do not expose the test recipe's cleanupPending/cleanupRecorded details to employees.
+
+The consuming module must provide a reliable retained cleanup/retry mechanism before rollout. The shared layer supplies deletion plus a tested recipe, not a durable queue or a working Employee service. Primary/authoritative outcome checks and actual MongoDB conflict/timeout behavior still need module integration verification. Payslip publication/replacement/deletion/retention rules remain separate.
+
+Check real login cookies and browser photo delivery using the actual frontend/API hostnames. Current Auth cookies use SameSite=Lax with `/api` path; a backend image URL alone does not establish successful credential delivery for unrelated hosting sites. Coordinate any Auth/cookie changes with A instead of silently changing middleware or exposing files publicly. No frontend or deployment changes are performed by this handoff.
+
+Once A implements its routes, cover real login/disabled/logout behavior, own-photo mutations, other-person mutation denial, signed-in cross-company viewing, exact limits, safe JSON/headers, failure/competing-update behavior and missing pictures. Document actual endpoints with 3–4 simple lines each in A's relevant guide/overview; keep suggested APIs above labelled unimplemented until then. Never import fixture identity/conditional-store helpers from tests into runtime code.
+
+### Final shared-storage review (Phase 8)
+
+The shared config, bounded upload validation, private upload/read/delete helpers and test-only integration recipes are implemented. This is the foundation for consuming modules; no profile/Payslip production endpoints are mounted here.
+
+Actual provider evidence: Phase 4 verified protected PNG/JPEG/PDF uploads/readback; Phase 5 verified the new reader against the same existing objects, including exact bytes/MIME and unsigned denial. Deletion/timeout/cancellation and conditional-reference recipes have simulated coverage. No live Cloudinary deletion, real Employee/Payslip reference integration or crash-safe cleanup has been verified. The earlier fictional files remain untouched by final review. The final full backend run passed 337 tests (0 failed/skipped). Review also hardened upload diagnostics failures so the original promise rejects, and rejected non-string upload purposes; both have regression coverage.
+
+Outstanding before operational module rollout: A's agreement/implementation; actual Auth/database/competing-write tests; reliable retained cleanup/recovery; approved Payslip rules; production folder permissions/key setup, browser credential delivery, proxy settings and deployment support/resource budgets for installed parsers. A development-folder grant does not establish production access. Do not equate a prepared handoff or passing helper tests with deployed readiness.
+
 ## Run
 
 From `server/`:
@@ -148,9 +383,112 @@ Import feature routers in `src/app.js` and mount them on `apiRouter`. The router
 
 ## Current stage
 
+<<<<<<< HEAD
 Implemented: health check, automatic organization lookup initialization, Admin organization maintenance, public signup, Admin registration approval, own employee profile, active-account login, current session lookup, refresh, logout, and password recovery APIs.
 
 Pending: employee directory and Admin employment updates, attendance and corrections, holidays, leave and balance accounting, dashboard, calendar, reports, assets, payslips, notifications, file storage and scheduled jobs. Leave approval email is part of the future leave workflow.
+=======
+Implemented: health check, automatic organization lookup initialization, public signup, Admin registration approval, active-account login, current session lookup, refresh, logout, password recovery, eleven Leave APIs (eight core plus three attachments), four Holiday APIs, nineteen Assets APIs (fifteen core plus four request-photo APIs), and eight Payslip APIs.
+
+Assets supports categories, inventory, direct assignments, additional-equipment requests, repair, confirmed returns and private repair/return photos. It uses real Auth cookies, trusted mutation Origin checks and `Cache-Control: no-store`. See [Assets API](#assets-api) below. Inventory/new-equipment photos, notifications and forced recovery from disabled/departed holders remain outside this scope.
+
+Leave and Holidays are mounted at `/api/leave` and `/api/holidays`. Both use the real `authenticate` middleware before module permission/ownership checks, and responses use `Cache-Control: no-store`. POST/PATCH/DELETE requests use the same trusted-origin check as Auth. Non-browser clients such as Postman can omit Origin and browser fetch-metadata headers.
+
+To use them, log in at `POST /api/auth/login` and retain the `hrms_session` cookie on the same host. Employees can read their balance, submit/list/view/cancel their own Pending requests, read usage, and list holidays. Admins can review/decide Leave and create/edit/delete holidays. Admin accounts do not have employee self-service Leave access. Paid Leave needs a verified joining date and reconciled usage history; submission also needs a configured department schedule.
+
+Automated integration tests use the main app, login-issued cookies and real JWT/session validation with simulated database calls. Real-account Postman/Atlas checks and MongoDB concurrency still need verification after this integration.
+
+Pending: employee profile and directory, Admin organization maintenance, attendance and corrections, shared Leave consumer exports, dashboard, calendar, reports, notifications, profile storage integration, actual provider-deletion acceptance and scheduled jobs. Leave/Assets file integration and all six Payslip phases are complete for the agreed development backend scope. Automated and non-deleting real acceptance passed; the user asked to keep live files and delegated the Postman-equivalent walkthrough to the agent. Production deployment remains separate.
+
+## Payslip API
+
+All routes use real Auth cookies and no-store responses. Mutations require an active Admin and trusted browser Origin; recipients may be active or disabled Employee-role accounts. Disabled accounts remain unable to log in. One record is allowed per employee and past/current IST salary month; no payroll calculation/PDF generation is included.
+
+| Method | Path | Access / input |
+|---|---|---|
+| POST | `/api/payslips` | Admin; multipart `employeeId`, `year`, `month`, PDF `file`; initial publication, 201 |
+| GET | `/api/payslips/me` | Employee's own published latest documents; period/pagination filters |
+| GET | `/api/payslips` | Admin; employee/period/status/pagination filters |
+| GET | `/api/payslips/:id` | Published owner metadata or Admin bounded revision/action history |
+| GET | `/api/payslips/:id/file` | Published owner latest PDF; Admin may select `version`; optional `download=true` |
+| PUT | `/api/payslips/:id/file` | Admin; multipart PDF `file` and required `correctionReason`; appends a retained revision |
+| PATCH | `/api/payslips/:id/withdraw` | Admin; JSON `{ "reason": "Incorrect total" }`; hides document without deleting PDFs |
+| PATCH | `/api/payslips/:id/publish` | Admin; `{}` or no body; explicitly restores the latest confirmed, readable PDF |
+
+PDFs are private, at most 5,242,880 bytes; reasons are trimmed/nonblank, maximum 1,000 characters. Unknown input fields are rejected. JSON uses `{ success, message, data }`; list `data` is an array with top-level `pagination`. Responses exclude provider keys/URLs and `__v`. Admin history uses `historyPage`/`historyLimit`; employee file requests cannot select a version.
+
+Corrections preserve employee/period/company and publication status. Old PDFs remain Admin-only. Withdrawn documents disappear from employee lists and return 404 for employee detail/file access. Republish verifies the latest attached journal reference and consumes its complete bounded private stream outside the transaction before conditionally restoring access. It adds no PDF revision. Existing downloads cannot be revoked. There is no purge, TTL or hard-delete endpoint.
+
+Mutations guard stored actor/recipient eligibility and compare exact prior status/version/`__v`; conflicting/repeated actions return 409. Candidate revision/history and journal attachment save atomically; failed corrections preserve the prior PDF. FileOperation also verifies the exact next current revision and captured visibility. Uncertain acknowledgements remain fenced; retained revisions never enter normal cleanup.
+
+Final development acceptance, 7 December: **429 automated tests passed**. Phase 4–5 completed **51 real HTTP checks plus two concurrent corrections**; Phase 6 added **13 real API checks**, unsigned-delivery probes and credentialed-Origin verification. Actual Auth/MongoDB/Cloudinary evidence covers exact retained/current PDFs, hidden corrections/republish, active/disabled recipients, denied/invalid inputs, competing actions, real rollback and controlled lost commit/upload acknowledgements. Unsigned authenticated/public CDN paths returned 401/404. Fingerprints of preexisting records in six business collections were unchanged. Provider deadlines/deletion failures and remaining exceptional stream variants have simulated coverage. All uploads were retained; live deletion was skipped and production deployment remains separate.
+
+Startup awaits `Payslip.init()` before listening; an initialization failure stops startup without exposing database details. The real development monthly unique index and absence of TTL were inspected. If overriding Mongoose auto-indexing for deployment, provision and verify indexes explicitly. Production still requires transaction-capable MongoDB, server-only Cloudinary credentials and production folder grants, valid persistent JWT secret, HTTPS and exact frontend Origin. Secure/HttpOnly/Lax cookies assume same-site frontend/API; a cross-site hosting choice requires Auth coordination. Verify browser credential delivery, proxy/rate-limit settings and hosting upload/resource limits in the actual target environment.
+
+An HTTP failure after a mutation may have an uncertain outcome: reload Admin detail/list before repeating it. Committed/attached versions are retained, never cleanup candidates. The existing `file:recovery` CLI supports safe exact-ID inspection and full-private-read confirmation of uncertain uploads; confirmation does not publish a document. No automatic cleanup sweep or retention purge runs. Do not invoke live deletion while the keep-files instruction applies. No manual Postman repeat is required for accepted backend flows.
+
+## Leave attachments — integration Phase 2
+
+Real Auth cookies, current stored account permissions, no-store responses and trusted mutation Origin apply. Create the request with the existing JSON endpoint first; attachment upload is optional and separate. A failed file call does not undo that request. One PDF/JPG/JPEG/PNG, at most 5,242,880 bytes, is permitted. No query parameters or client-selected identity/key/URL is accepted.
+
+| Method | Path | Access / result |
+|---|---|---|
+| PUT | `/api/leave/requests/:id/attachment` | Active employee owner, Pending only. One multipart `file`, no text fields. Adds/replaces; 200 |
+| GET | `/api/leave/requests/:id/attachment` | Active owner or Admin, including Approved/Rejected/Cancelled history. Private bytes; 200 |
+| DELETE | `/api/leave/requests/:id/attachment` | Active employee owner, Pending only. No body or empty JSON object; 200 |
+
+PUT returns `{ success: true, message: "Leave attachment saved", data: { attachment: { mimeType, sizeBytes, uploadedAt, url } } }`. DELETE returns `{ success: true, message: "Leave attachment removed", data: { attachment: null } }`. Owner/Admin lists and details include the same safe attachment field; creation returns null, and legacy missing references map to null. Existing decision/cancellation response shapes are unchanged. Original filenames, storage keys, journal IDs and provider URLs are not public fields.
+
+GET streams through the backend with trusted Content-Type/Length, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and a fixed safe filename. Images use inline disposition; PDFs use attachment disposition. Upstream/disconnect errors stop the stream; partially delivered bytes cannot become a successful completed download. No provider headers, cookies, redirects or signed URLs are forwarded.
+
+Malformed IDs/files/extra fields return 400, oversize 413, missing login 401, denied roles/inactive accounts 403, missing/foreign request or absent file 404, and stale/Pending-state conflicts 409. Repeated removal of an empty Pending attachment is 404; closed mutations are 409 even without a file. Provider failures remain safe 502/504 and missing storage configuration 503.
+
+Reference changes use the existing target-employee transaction guard plus exact old-key/Pending conditions. They commit together with FileOperation attachment/cleanup transitions. Provider calls are outside transaction retry callbacks. Failed/uncertain writes cannot delete a potentially attached candidate; stale or failed replacement preserves the old file. Cleanup failure after confirmed save/removal preserves API success and durable retry work. A missing old journal record blocks replacement/removal for reconciliation. Historical files are retained; no automatic purge was added.
+
+Verification on 7 December: full backend suite **378 passed, 0 failed/skipped**, including **24 Leave attachment tests**. Real app middleware/JWT/multipart and local parsers are exercised with simulated database/provider calls, including replacement/removal conflicts, transaction retry/unknown acknowledgements, cleanup failures and streamed errors/disconnects. A final strict DELETE-body check also passed. No live database/provider operation or deletion was performed. True MongoDB concurrency/rollback, new-purpose Cloudinary permissions and authorized live deletion remain integration Phase 4 acceptance.
+
+## Assets API
+
+**File integration verification, 7 December 2026:** full suite 395 passed, 0 failed/skipped. Actual development MongoDB/Cloudinary and real cookie-authenticated HTTP requests covered PDF/PNG/JPG uploads with exact-byte private reads, owner/Admin/foreign scopes, simultaneous count/state races, transaction rollback, repair/return/reissue privacy, malformed/oversized/forged/repeated requests and refresh/logout. The run recorded 102 HTTP attempts, including intended denial responses and one reproduced/fixed live Mongoose array-validator context error; the affected upload passed after correction and a real Mongoose validator regression was added. All 111 fingerprinted preexisting business records were unchanged. Fictional test records/files and the expected tag-counter increment remain; no provider file or business record was deleted. The read-only recovery CLI passed.
+
+The user explicitly chose to keep files: actual provider replacement/removal/deletion and cleanup retries were not executed. Their lifecycle is tested with simulated dependencies; real positional MongoDB update paths also passed inside rolled-back transactions. There is no automatic cleanup worker. Unused confirmed candidates stay recorded for any future authorized recovery. Production deployment, A-owned profile/employment work and historical Leave-calendar policy remain separate.
+
+All paths below are relative to `/api/assets`. Employee self-service requires an active Employee account; Admin accounts use Admin operations. Bodies/queries reject unsupported fields. Services also check stored account state and ownership; never submit an actor ID to impersonate a caller.
+
+| Method | Path | Access | Body / purpose |
+|---|---|---|---|
+| GET | `/categories` | Employee/Admin | Active categories; Admin-only `includeInactive=true` |
+| POST | `/categories` | Admin | `{ name }` |
+| PATCH | `/categories/:id` | Admin | `{ name?, isActive? }`, at least one field |
+| POST | `/` | Admin | `{ name, categoryId, serialNumber? }` |
+| GET | `/` | Admin | Inventory search/filter/pagination |
+| PATCH | `/:id` | Admin | `{ name?, categoryId?, serialNumber? }`, at least one field |
+| POST | `/:id/assignments` | Admin | `{ employeeId }`, available equipment only |
+| GET | `/me` | Employee | Own current equipment |
+| POST | `/requests` | Employee | `{ categoryId, description }`, one new item |
+| GET | `/requests/me` | Employee | Own request history |
+| GET | `/requests` | Admin | Request review list |
+| POST | `/requests/:id/photos` | Pending repair/return owner | One multipart `file`: JPG/PNG up to 2 MB; maximum two photos; 201 |
+| GET | `/requests/:id/photos/:photoId` | Original owner/Admin | Private retained image bytes; 200 |
+| PUT | `/requests/:id/photos/:photoId` | Pending repair/return owner | Replace selected photo with multipart `file`; 200 |
+| DELETE | `/requests/:id/photos/:photoId` | Pending repair/return owner | No body or empty JSON object; remove selected photo; 200 |
+| PATCH | `/requests/:id/cancel` | Employee owner | No body or `{}`, Pending only |
+| PATCH | `/requests/:id/decision` | Admin | `{ decision: "approved" or "rejected", remark? }`, Pending only |
+| PATCH | `/requests/:id/complete` | Admin | Approved only; stored-type body below |
+| POST | `/:id/requests` | Current Employee holder | `{ type: "repair" or "return", description }` |
+
+Completion bodies: new equipment `{ "assetId": "<available matching asset ID>" }`; repair no body or `{}`; physical return receipt `{ "received": true }`. False/missing/string receipt confirmation is invalid. Approval does not reserve or assign equipment. Repair completion preserves the holder; return completion atomically closes the captured assignment, releases the item and preserves history. Reissue creates a new assignment. MongoDB transaction support is required; there is no partial-success fallback.
+
+Photo writes return `{ success, message, data: { photos } }`. Each permitted photo is `{ _id, mimeType, sizeBytes, uploadedAt, url }`, with an authorized backend URL and no private locator/provider response. Core request views include safe `photos`, defaulting to an empty array. New-equipment/inventory photos are unsupported. No query/text fields are accepted on file routes. Closed requests retain read-only evidence for the original owner/Admin; later equipment holders cannot read previous photos. Invalid inputs are 400, oversized files 413, foreign/missing parent/photo 404, and state/count/stale conflicts 409. Repeated Pending removal is 404; closed mutations are 409. Photo replacement preserves its local ID and other photos. Provider streaming uses safe headers and bounded error/disconnect handling. Reference/journal transactions and exact database predicates protect races; provider I/O stays outside retries. Explicit Query context is required for Mongoose's atomic photo-array validators. Cleanup failure after a confirmed mutation preserves success and durable retry work.
+
+Lists use `page=1`, `limit=20` (maximum 100). Inventory supports literal case-insensitive `search` over name/tag/serial, `categoryId`, `assignmentStatus=available|assigned`, and current-holder `employeeId`; available plus employee filter is invalid. Request lists support `type=new|repair|return`, status and category; Admin may additionally filter employee. An omitted request type includes all three. Own-equipment queries accept only page/limit.
+
+Category names are whitespace-normalized, maximum 100 characters and unique ignoring case, including inactive records. Asset names are normalized, maximum 200; optional serial is trimmed, maximum 200, nullable and not globally unique. Tags are server-generated immutable `AST-000001` sequences with a unique index; failed insertions may leave gaps. New category selections must be active, while existing request/assignment references remain readable after deactivation. Description and supplied remarks are trimmed, nonblank and maximum 1,000; rejection requires a remark. Serial `null` clears it on metadata PATCH.
+
+One Pending/Approved new request per employee/category and one Pending/Approved repair-or-return request per asset are enforced by database indexes. Conditional state updates and transaction guards prevent repeated effects or two current holders. Completed history retains original asset/assignment links. Private account fields and `__v` are excluded from responses.
+
+Responses use `{ success, message, data }`, plus pagination for lists. Invalid input is `400`, missing login `401`, denied roles/account state `403`, missing or private foreign records `404`, state/ownership/duplicate conflicts `409`, and unusable required indexes `503`; unexpected failures remain errors. Decisions/cancellations read category labels before saving, so a failed label read cannot save a change and then fail its response. Network loss around a database write can still make acknowledgement uncertain; check history before repeating an action. Existing transactions/conditional updates prevent duplicate side effects.
+>>>>>>> a5b3178ca366a7f513217407923085d108e79e7e
 
 Shared interfaces and assignments are documented in `../docs/backend-contracts.md` and `../docs/backend-assignments.md`. The current root `.gitignore` does not exclude `docs/`; include intended handoff documents in a reviewed commit before teammates clone.
 
