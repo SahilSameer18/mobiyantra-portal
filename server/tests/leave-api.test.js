@@ -1,3 +1,4 @@
+import { withTestActor } from "./helpers/auth.js";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import test from "node:test";
@@ -21,7 +22,7 @@ test("balance route uses server identity and rejects missing identity/Admin self
 
   // This identity fixture exists only in tests; it is not JWT authentication.
   const app = express();
-  app.use((req, res, next) => { req.user = actor; next(); });
+  app.use(withTestActor(() => actor));
   app.use("/api/leave", leaveRouter);
   app.use(errorHandler);
   const server = app.listen(0, "127.0.0.1");
@@ -66,7 +67,7 @@ test("My Requests route returns the list envelope and rejects identity overrides
 
   // Reuse a test-only identity fixture, not a separately running test server.
   const app = express();
-  app.use((req, res, next) => { req.user = actor; next(); });
+  app.use(withTestActor(() => actor));
   app.use("/api/leave", leaveRouter);
   app.use(errorHandler);
   const server = app.listen(0, "127.0.0.1");
@@ -103,7 +104,7 @@ test("request details allow only the current owner, with invalid/missing/other I
       : null }),
   }));
   const app = express();
-  app.use((req, res, next) => { req.user = actor; next(); });
+  app.use(withTestActor(() => actor));
   app.use("/api/leave", leaveRouter);
   app.use(errorHandler);
   const server = app.listen(0, "127.0.0.1");
@@ -174,7 +175,7 @@ test("employee cancellation and usage routes enforce ownership, status, and quer
   });
 
   const app = express();
-  app.use((req, res, next) => { req.user = actor; next(); });
+  app.use(withTestActor(() => actor));
   app.use("/api/leave", leaveRouter);
   app.use(errorHandler);
   const server = app.listen(0, "127.0.0.1");

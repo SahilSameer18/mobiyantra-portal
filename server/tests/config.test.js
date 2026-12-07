@@ -9,6 +9,9 @@ const validEnvironment = {
   PORT: '3000',
   MONGODB_URI: 'mongodb://127.0.0.1:27017/hrms_test',
   CLIENT_ORIGIN: 'http://localhost:5173',
+  CLOUDINARY_CLOUD_NAME: '',
+  CLOUDINARY_API_KEY: '',
+  CLOUDINARY_API_SECRET: '',
 };
 
 function run(code, overrides = {}, cwd = serverDirectory) {
@@ -55,6 +58,49 @@ test('configuration can be imported from outside the server directory', () => {
   const configUrl = new URL('../src/config/env.js', import.meta.url).href;
   const result = run(`await import(${JSON.stringify(configUrl)});`, {},
     fileURLToPath(new URL('../../', import.meta.url)));
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('storage remains optional and fails clearly only when used without configuration', () => {
+  const result = run(`
+    import assert from 'node:assert/strict';
+    import { getStorageClient, storageFolder } from './src/config/storage.js';
+    assert.equal(storageFolder, 'portal/test');
+    assert.throws(getStorageClient, (error) => error.statusCode === 503);
+  `);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('storage rejects partial or invalid credentials without exposing values', () => {
+  for (const overrides of [
+    { CLOUDINARY_CLOUD_NAME: 'fictional-cloud' },
+    { CLOUDINARY_API_SECRET: 'private-fixture-secret' },
+    { CLOUDINARY_CLOUD_NAME: 'https://invalid.example', CLOUDINARY_API_KEY: '123', CLOUDINARY_API_SECRET: 'private-fixture-secret' },
+    { CLOUDINARY_CLOUD_NAME: 'fictional-cloud', CLOUDINARY_API_KEY: 'invalid', CLOUDINARY_API_SECRET: 'private-fixture-secret' },
+  ]) {
+    const result = run("await import('./src/config/env.js');", overrides);
+    assert.notEqual(result.status, 0);
+    assert.ok(result.stderr.includes('Invalid environment configuration: CLOUDINARY_'));
+    assert.ok(!result.stderr.includes('private-fixture-secret'));
+  }
+});
+
+test('storage configures HTTPS with explicit credentials without contacting the provider', () => {
+  const result = run(`
+    import assert from 'node:assert/strict';
+    import { getStorageClient } from './src/config/storage.js';
+    const client = getStorageClient();
+    const settings = client.config();
+    assert.equal(settings.cloud_name, 'fictional-cloud');
+    assert.equal(settings.api_key, '123456');
+    assert.equal(settings.api_secret, 'private-fixture-secret');
+    assert.equal(settings.secure, true);
+  `, {
+    CLOUDINARY_CLOUD_NAME: ' fictional-cloud ',
+    CLOUDINARY_API_KEY: '123456',
+    CLOUDINARY_API_SECRET: 'private-fixture-secret',
+    CLOUDINARY_URL: 'cloudinary://999:wrong-secret@wrong-cloud',
+  });
   assert.equal(result.status, 0, result.stderr);
 });
 

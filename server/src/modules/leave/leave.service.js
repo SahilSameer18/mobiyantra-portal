@@ -6,6 +6,7 @@ import { AppError } from "../../utils/AppError.js";
 import { countWorkingDays } from "../../utils/workingDays.js";
 import { parseLeaveListQuery, parseLeaveRequest, parseLeaveUsageQuery, parseAdminLeaveListQuery, parseLeaveDecision } from "./leave.validation.js";
 import { isDateOnly } from "../../utils/dates.js";
+import { serializeLeaveAttachment } from './leave-attachment.service.js';
 
 const getPaidUsedDays = async (employeeId, session) => {
   const query = Leave.find({
@@ -140,6 +141,7 @@ export const createLeaveRequest = async ({ employeeId, input }) => {
       startDate: leave.startDate,
       endDate: leave.endDate,
       reason: leave.reason,
+      attachment: null,
       days: leave.days,
       status: leave.status,
       decidedBy: leave.decidedBy,
@@ -236,6 +238,11 @@ const listLeaveRequests = async (filters, employeeId, includeEmployee = false) =
               endDate: 1,
               days: 1,
               reason: 1,
+              attachment: {
+                $cond: [{ $ifNull: ['$attachment', false] }, {
+                  mimeType: '$attachment.mimeType', sizeBytes: '$attachment.sizeBytes', uploadedAt: '$attachment.uploadedAt',
+                }, null],
+              },
               status: 1,
               createdAt: 1,
               ...(includeEmployee ? {
@@ -265,7 +272,7 @@ const listLeaveRequests = async (filters, employeeId, includeEmployee = false) =
   }
   const total = filters.status ? counts[filters.status] : counts.total;
   return {
-    items: result?.items ?? [],
+    items: (result?.items ?? []).map(item => ({ ...item, attachment: serializeLeaveAttachment(item.attachment, item._id) })),
     counts,
     pagination: {
       page: filters.page,
@@ -293,7 +300,7 @@ export const getLeaveRequest = async ({ actorId, requestId }) => {
   const isAdmin = actor.role === "admin";
   // Only a verified Admin may omit the owner condition.
   const filter = { _id: requestId, ...(!isAdmin ? { employeeId: actorId } : {}) };
-  const fields = "type startDate endDate days reason status decidedAt remark createdAt updatedAt";
+  const fields = "type startDate endDate days reason status decidedAt remark createdAt updatedAt +attachment";
   const leave = await Leave.findOne(filter)
     .select(isAdmin ? `${fields} employeeId decidedBy` : fields)
     .lean();
@@ -307,6 +314,7 @@ export const getLeaveRequest = async ({ actorId, requestId }) => {
     endDate: leave.endDate,
     days: leave.days,
     reason: leave.reason,
+    attachment: serializeLeaveAttachment(leave.attachment, leave._id),
     status: leave.status,
     decidedAt: leave.decidedAt ?? null,
     remark: leave.remark || null,

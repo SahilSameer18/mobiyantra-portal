@@ -1,3 +1,4 @@
+import { withTestActor } from "./helpers/auth.js";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import test, { beforeEach } from "node:test";
@@ -395,7 +396,7 @@ test("GET/POST holiday HTTP routes enforce permissions, validation, and response
   const app = express();
   app.use(express.json());
   // Test-only identity. The main app must use A's real authentication.
-  app.use((req, res, next) => { req.user = actor; next(); });
+  app.use(withTestActor(() => actor));
   app.use("/api/holidays", holidayRouter);
   app.use(errorHandler);
   const server = app.listen(0, "127.0.0.1");
@@ -558,7 +559,7 @@ test("PATCH/DELETE routes enforce Admin permissions, validation, and lifecycle r
   mockList(t, rows);
   const app = express();
   app.use(express.json());
-  app.use((req, res, next) => { req.user = actor; next(); });
+  app.use(withTestActor(() => actor));
   app.use("/api/holidays", holidayRouter);
   app.use(errorHandler);
   const server = app.listen(0, "127.0.0.1");

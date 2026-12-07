@@ -39,7 +39,7 @@ test("listing scopes to the actor and returns selected-status pagination with al
     const page = pipeline[2].$facet.items;
     assert.deepEqual(page.slice(0, 3), [{ $match: { status: "pending" } }, { $skip: 1 }, { $limit: 1 }]);
     assert.deepEqual(Object.keys(page[3].$project).sort(),
-      ["_id", "type", "startDate", "endDate", "days", "reason", "status", "createdAt"].sort());
+      ["_id", "type", "startDate", "endDate", "days", "reason", "attachment", "status", "createdAt"].sort());
     return [{ items: [item], statusCounts: [
       { _id: "pending", count: 2 }, { _id: "approved", count: 1 },
       { _id: "rejected", count: 1 }, { _id: "cancelled", count: 1 },
@@ -50,7 +50,7 @@ test("listing scopes to the actor and returns selected-status pagination with al
     status: "pending", type: "paid", from: "2026-01-01", to: "2026-12-31",
     page: "2", limit: "1", sortBy: "status",
   } });
-  assert.deepEqual(result.items, [item]);
+  assert.deepEqual(result.items, [{ ...item, attachment: null }]);
   assert.deepEqual(result.counts, { total: 5, pending: 2, approved: 1, rejected: 1, cancelled: 1 });
   assert.deepEqual(result.pagination, { page: 2, limit: 1, total: 2, totalPages: 2 });
 });

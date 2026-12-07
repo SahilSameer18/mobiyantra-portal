@@ -17,11 +17,11 @@ test("request details use an owner-scoped query and return only safe fields", as
     assert.deepEqual(filter, { _id: requestId, employeeId });
     return { select: (fields) => {
       assert.ok(!fields.includes("decidedBy"));
-      assert.ok(!fields.includes("attachment"));
+      assert.ok(fields.includes("+attachment"));
       return { lean: async () => ({
         _id: requestId, employeeId, type: "paid", startDate: "2026-12-03", endDate: "2026-12-04",
         days: 2, reason: "Personal commitment", status: "pending", remark: "",
-        decidedBy: "100000000000000000000003", attachment: { storageKey: "private/file" },
+        decidedBy: "100000000000000000000003", attachment: { storageKey: "private/file", mimeType: "image/png", sizeBytes: 68, uploadedAt: "2026-12-07T00:00:00Z" },
         createdAt: new Date("2026-11-30T05:00:00.000Z"),
         updatedAt: new Date("2026-11-30T05:00:00.000Z"),
       }) };
@@ -35,7 +35,7 @@ test("request details use an owner-scoped query and return only safe fields", as
   assert.equal(result.decidedAt, null);
   assert.ok(!Object.hasOwn(result, "employeeId"));
   assert.ok(!Object.hasOwn(result, "decidedBy"));
-  assert.ok(!Object.hasOwn(result, "attachment"));
+  assert.deepEqual(result.attachment, { mimeType: "image/png", sizeBytes: 68, uploadedAt: "2026-12-07T00:00:00Z", url: `/api/leave/requests/${requestId}/attachment` });
 });
 
 test("missing and other employees' requests return the same not-found error", async (t) => {

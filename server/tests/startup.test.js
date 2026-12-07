@@ -25,9 +25,11 @@ test('startup connects before listening and serves the health endpoint', () => {
     import mongoose from 'mongoose';
     import app from './src/app.js';
     import { Employee } from './src/modules/employees/employee.model.js';
+    import { Payslip } from './src/modules/payslips/payslip.model.js';
     import { Company, Department, Designation } from './src/modules/organizations/organizations.model.js';
     let connected = false;
     let server;
+    let payslipIndexesReady = false;
     const initializedOptions = new Set();
     mongoose.connect = async () => { connected = true; };
     Employee.aggregate = () => ({ cursor: async function* () {} });
@@ -38,11 +40,17 @@ test('startup connects before listening and serves the health endpoint', () => {
         initializedOptions.add(model.modelName);
       };
     }
+    Payslip.init = async () => {
+      assert.equal(connected, true);
+      assert.equal(initializedOptions.size, 3);
+      payslipIndexesReady = true;
+    };
     const listen = app.listen.bind(app);
     app.listen = (port, callback) => {
       assert.equal(port, 3000);
       assert.equal(connected, true);
       assert.equal(initializedOptions.size, 3);
+      assert.equal(payslipIndexesReady, true);
       // Use a free test port instead of taking the developer's port 3000.
       server = listen(0, '127.0.0.1', callback);
       return server;
@@ -72,5 +80,26 @@ test('a failed database connection prevents listening and exits unsuccessfully',
   assert.equal(result.status, 1, result.stderr);
   assert.ok(result.stderr.includes('Server startup failed'));
   assert.ok(!result.stderr.includes('private connection details'));
+  assert.ok(!result.stderr.includes('Unexpected listener'));
+});
+
+test('a failed Payslip index initialization prevents listening without exposing database details', () => {
+  const result = run(`
+    import mongoose from 'mongoose';
+    import app from './src/app.js';
+    import { Payslip } from './src/modules/payslips/payslip.model.js';
+    import { Company, Department, Designation } from './src/modules/organizations/organizations.model.js';
+    mongoose.connect = async () => {};
+    for (const model of [Company, Department, Designation]) {
+      model.init = async () => {};
+      model.bulkWrite = async () => {};
+    }
+    Payslip.init = async () => { throw new Error('private database index details'); };
+    app.listen = () => { console.error('Unexpected listener'); process.exit(2); };
+    await import('./server.js');
+  `);
+  assert.equal(result.status, 1, result.stderr);
+  assert.ok(result.stderr.includes('Server startup failed'));
+  assert.ok(!result.stderr.includes('private database index details'));
   assert.ok(!result.stderr.includes('Unexpected listener'));
 });
