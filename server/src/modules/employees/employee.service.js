@@ -1,28 +1,50 @@
 import { AppError } from '../../utils/AppError.js';
+import { withActiveOrganizationOptions } from '../organizations/organizations.service.js';
 import { Employee } from './employee.model.js';
 
 const pendingEmployee = { role: 'employee', status: 'pending' };
+const ownProfileFields = 'fullName email phone dateOfBirth gender joinDate company department designation role status';
+const organizationLabels = ['company', 'department', 'designation'].map((path) => ({ path, select: 'name' }));
 
-export async function listPendingRegistrations({ page, limit }) {
-  const [data, total] = await Promise.all([
-    Employee.find(pendingEmployee)
-      .select('fullName email company department designation joinDate status createdAt')
-      .sort({ createdAt: -1, _id: -1 })
-      .skip((page - 1) * limit).limit(limit).lean(),
-    Employee.countDocuments(pendingEmployee),
-  ]);
+async function readProfile(query) {
+  const profile = await query.select(ownProfileFields).populate(organizationLabels).lean();
+  if (!profile) throw new AppError('Employee profile not found', 404);
 
-  return { data, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
+  return {
+    ...profile,
+    joinDate: profile.joinDate ?? null,
+    workMode: 'office',
+    profilePhoto: null,
+  };
 }
 
-export async function reviewRegistration(id, decision) {
-  const status = decision === 'approve' ? 'active' : 'rejected';
-  // Match pending in the update so two reviews cannot decide the same request.
+export function getOwnProfile(id) {
+  return readProfile(Employee.findOne({ _id: id, role: 'employee', status: 'active' }));
+}
+
+export function updateOwnProfile(id, fields) {
+  return withActiveOrganizationOptions(fields, () => readProfile(Employee.findOneAndUpdate(
+    { _id: id, role: 'employee', status: 'active' },
+    { $set: fields },
+    { returnDocument: 'after', runValidators: true },
+  )));
+}
+
+export function listPendingRegistrations() {
+  return Employee.find(pendingEmployee)
+    .select('fullName email company department designation joinDate status createdAt')
+    .sort({ createdAt: -1, _id: -1 }).lean();
+}
+
+export async function reviewRegistration(id, { decision, joinDate }) {
+  const approved = decision === 'approve';
+  const changes = approved ? { status: 'active', joinDate } : { status: 'rejected' };
+  // Save the verified date with activation and allow only one decision on a pending account.
   const employee = await Employee.findOneAndUpdate(
     { _id: id, ...pendingEmployee },
-    { $set: { status } },
+    { $set: changes },
     { returnDocument: 'after', runValidators: true },
-  ).select('fullName email status').lean();
+  ).select(approved ? 'fullName email status joinDate' : 'fullName email status').lean();
 
   if (employee) return employee;
   if (await Employee.exists({ _id: id, role: 'employee' })) {

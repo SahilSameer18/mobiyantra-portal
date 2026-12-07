@@ -1,6 +1,7 @@
 import app from "./src/app.js";
 import { connectDB } from "./src/config/db.js";
 import { env } from "./src/config/env.js";
+import { startAutoPunchOut } from "./src/modules/attendance/attendance.auto-punch-out.js";
 import { startLoginStatusSync } from "./src/modules/auth/auth.login-status.js";
 import { initializeOrganizationOptions } from "./src/modules/organizations/organizations.service.js";
 
@@ -19,6 +20,7 @@ try {
     });
   server.once("listening", () => {
     server.once("close", startLoginStatusSync());
+    server.once("close", startAutoPunchOut());
   });
 } catch {
   console.error("Server startup failed");

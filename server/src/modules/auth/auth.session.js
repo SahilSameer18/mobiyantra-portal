@@ -5,7 +5,7 @@ import { env } from '../../config/env.js';
 
 export const sessionCookieName = 'hrms_session';
 export const refreshCookieName = 'hrms_refresh';
-export const sessionLifetimeMs = 10 * 24 * 60 * 60 * 1000;
+export const sessionLifetimeMs = 7 * 24 * 60 * 60 * 1000;
 const accessLifetimeSeconds = 15 * 60;
 const jwtAlgorithm = 'HS256';
 const jwtIssuer = 'mobiyantra-portal';

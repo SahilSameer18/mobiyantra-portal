@@ -70,8 +70,8 @@ Keep the Employee model in `employees/employee.model.js`, not a second employee 
 | `gender` | `male`, `female`, `other`; UI can display title case | Yes, own profile |
 | `joinDate` | Date-only `YYYY-MM-DD` | No employee update. Verify before using for accrual |
 | `company` | ObjectId reference to Company | Admin only after signup |
-| `department` | ObjectId reference to Department | Admin only after signup |
-| `designation` | ObjectId reference to Designation | Admin only after signup |
+| `department` | ObjectId reference to Department | Yes, own profile using an active option |
+| `designation` | ObjectId reference to Designation | Yes, own profile using an active option |
 | `role` | `employee` or `admin`. Public signup always sets `employee` on the server. | No |
 | `status` | See lifecycle below | Admin only |
 | `profilePhoto` | `null` or `{ storageKey, mimeType, sizeBytes }`; private storage identifier | Own image through validated upload API |
@@ -98,6 +98,7 @@ All ObjectId references must identify existing selectable records. Signup valida
 ### Account lifecycle
 
 Public signup creates a pending employee account. Admins review registrations using `GET /api/employees/registrations` and `PATCH /api/employees/:id/approval`.
+Approval requires an explicit Admin-confirmed `joinDate` in `YYYY-MM-DD` format and saves it together with `status: "active"`. The pending record's signup date is available for review. Rejection only requires `decision: "reject"`.
 
 **Working default enum:** `pending`, `active`, `rejected`, `disabled`.
 
@@ -120,7 +121,7 @@ The `admin:bootstrap` script provisions the first active Admin using the shared 
 | Department | `_id`, `name`, `workingDays`, `isActive`, timestamps |
 | Designation | `_id`, `name`, `isActive`, timestamps |
 
-Company names:
+Initial company names:
 
 1. Wazirz Sm India Private Limited
 2. Mobiyantra Private Limited
@@ -132,8 +133,8 @@ Department `workingDays` uses ISO weekday numbers: Monday `1` through Sunday `7`
 - IT: `[1, 2, 3, 4, 5]`.
 - Other departments: `[1, 2, 3, 4, 5, 6]`.
 - Signup departments: Accounts, IT, Director, Office Boy, Management.
-- Designation names retain their original wording. Do not map titles to schedules or rename existing titles.
-- Referenced lookup records are deactivated rather than deleted (**working default**).
+- Admins can add and rename companies, departments, and designations. The initial options are seeded once per database.
+- Admins can permanently delete unused options. Deactivate options referenced by employee accounts to keep the references.
 
 Attendance (A) and Leave (lead) consume department/holiday records through one Lead-owned shared working-day helper. Historic schedule changes require an explicit rule before enabling department changes against real attendance/leave records; do not rewrite historical results from today's department silently.
 
@@ -185,14 +186,13 @@ Success:
 }
 ```
 
-Paginated lists:
+List response
 
 ```json
 {
   "success": true,
   "message": "Requests retrieved",
-  "data": [],
-  "pagination": { "page": 1, "limit": 20, "total": 0, "totalPages": 0 }
+  "data": []
 }
 ```
 
@@ -220,7 +220,7 @@ Error:
 | `429` | Rate limit |
 | `500` | Unexpected server failure; generic public message |
 
-**Working defaults:** list inputs `page` and `limit`, default limit `20`, maximum `100`, validated integer values. Each endpoint explicitly validates permitted filters/sort fields. Resource responses expose `_id`; `req.user.id` is the middleware-specific name. Keep private fields out through explicit response mapping.
+Each endpoint explicitly validates its permitted filters and sort fields. Resource responses expose `_id`. Authentication middleware exposes `req.user.id`. Keep private fields out through explicit response mapping.
 
 ### Shared serialization rules
 
@@ -234,7 +234,6 @@ Error:
 | Empty list | `[]`; no fictitious placeholder record |
 | Duration | Nonnegative integer minutes; no formatted `'8h 30m'` in calculations |
 | Range filters | `from` and `to`, inclusive date-only values, with `from <= to` |
-| List page | One-based `page`; empty result has `total: 0`, `totalPages: 0` |
 
 Date-only birth/join/leave/holiday values must not shift a day because of UTC conversion. A timestamp's local working date is derived using the office timezone. Use the confirmed office timezone `Asia/Kolkata` for local dates.
 
@@ -301,8 +300,8 @@ getLeaveSummary({ employeeId, from, to })
 // working default: requests starting in inclusive range; approved day totals
 // count applicable leave dates inside range; document this distinction in UI
 
-listEmployeeLeaveRequests({ employeeId, from, to, status, page, limit })
-// -> { items, pagination }; each item's minimum fields:
+listEmployeeLeaveRequests({ employeeId, from, to, status })
+// -> { items, counts }; each item's minimum fields:
 // { _id, type, startDate, endDate, days, status, createdAt }
 // type: 'paid' | 'permission'
 // status: 'pending' | 'approved' | 'rejected' | 'cancelled'
@@ -548,7 +547,7 @@ await getLeaveSummary({
 
 The six-day balance cannot be inferred from these four records. Real balance integration requires authoritative credits/opening history and settled accrual rules. Do not put a hardcoded six in Leave or Dashboard to make a fixture pass.
 
-**Request list:** call `listEmployeeLeaveRequests` with Alex's `employeeId`, the same November range, `page: 1`, `limit: 20`, and no status filter. Return the four request summary rows above without `employeeId`, ordered by `createdAt` descending (IDs ending `002`, `003`, `001`, `004`). Pagination is `{ page: 1, limit: 20, total: 4, totalPages: 1 }`. A `pending` status filter returns only ID ending `002`, with total `1`. This newest-first order is the default service order; additional search/type/sort filters require an agreed extension rather than consumers changing source queries independently.
+Call `listEmployeeLeaveRequests` with Alex's `employeeId` and the same November range. It returns the four request summary rows above without `employeeId`, ordered by `createdAt` descending (IDs ending `002`, `003`, `001`, `004`). A `pending` status filter returns only ID ending `002` and keeps the counts for all statuses in the range.
 
 **Calendar and holidays:**
 
@@ -623,14 +622,14 @@ Fixture-level success means the consumer matches the agreed shape. It is not pro
 
 ## 9. Confirmed business rules everyone must preserve
 
-- One shared portal for four companies; one office; no remote/hybrid feature.
+- One shared portal for companies managed by Admin; one office; no remote/hybrid feature.
 - Everyone works 10:00–18:00. IT works Monday–Friday; other departments Monday–Saturday.
 - Office Closed dates suppress attendance reminders and are excluded from leave counts.
 - Geofenced punch-in; punch-out from anywhere. One normal daily session.
 - Open sessions close automatically at 23:59. No added full-day/half-day classification or mandatory correction workflow.
 - Paid Leave earns one day on joining and one on each following month's 1st, carries forward indefinitely, and permits Monday/Friday requests. Paid submissions must fit current balance; approval rechecks balance. Pending does not reserve balance.
 - Permission Leave is unlimited/unpaid, including Mondays and Fridays; Admin approval still applies.
-- Admin reviews leave. Employee company/department/designation changes are Admin-only.
+- Admin reviews leave. Company changes are Admin-only after signup. Employees can update their own department and designation using active options.
 - Leave approval sends an email to the employee after the approval is saved. Other planned operational alerts stay inside the portal. Password recovery is a separate delivery decision.
 - Payslips are Admin-uploaded PDFs; no payroll calculation engine.
 - Asset repair/return requests: pending -> approved/rejected; approved -> completed. Employee can cancel pending requests. Description required, photos optional, rejection reason required. Return stays assigned until Admin confirms receipt.

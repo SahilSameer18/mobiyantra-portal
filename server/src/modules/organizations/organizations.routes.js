@@ -1,9 +1,22 @@
 import { Router } from 'express';
-import { getOptions } from './organizations.controller.js';
+import { authenticate, noStore, requireAdmin, requireTrustedOrigin } from '../../middlewares/authenticate.js';
+import {
+  createOrganizationOption, deleteOrganizationOption, getOptions, updateOrganizationOption,
+} from './organizations.controller.js';
 import { Company, Department, Designation } from './organizations.model.js';
 
 export const organizationsRouter = Router();
 
-organizationsRouter.get('/companies', getOptions(Company));
-organizationsRouter.get('/departments', getOptions(Department));
-organizationsRouter.get('/designations', getOptions(Designation));
+const organizationRoutes = [
+  ['/companies', Company],
+  ['/departments', Department],
+  ['/designations', Designation],
+];
+const adminMutation = [noStore, requireTrustedOrigin, authenticate, requireAdmin];
+
+for (const [path, model] of organizationRoutes) {
+  organizationsRouter.get(path, getOptions(model));
+  organizationsRouter.post(path, adminMutation, createOrganizationOption(model));
+  organizationsRouter.patch(`${path}/:id`, adminMutation, updateOrganizationOption(model));
+  organizationsRouter.delete(`${path}/:id`, adminMutation, deleteOrganizationOption(model));
+}
