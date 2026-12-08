@@ -345,9 +345,9 @@ Session cookies use `SameSite=Lax` and add `Secure` in production. Deploy the fr
 ## My Profile
 
 - `GET /api/employees/me` returns the signed-in employee's profile, including organization labels as `{ _id, name }`, joining date, and `workMode: "office"`. The response uses `profilePhoto: null` until photo storage is available.
-- `PATCH /api/employees/me` accepts any nonempty subset of `fullName`, `phone`, `dateOfBirth`, `gender`, `department`, and `designation`. It returns the updated profile. Send a 10-digit phone string and a DOB in `YYYY-MM-DD` format. Send active department and designation IDs from the organization dropdown endpoints. Both assignments can be saved in one request.
+- `PATCH /api/employees/me` accepts any nonempty subset of `fullName`, `phone`, `dateOfBirth`, and `gender`. It returns the updated profile. Send a 10-digit phone string and a DOB in `YYYY-MM-DD` format. Employment/account fields, including department and designation, are rejected with 400; a rejected mixed request saves none of its fields.
 
-Both routes use the active Employee session cookie. Department and designation changes apply immediately. Company and joining date are managed separately. Leave calculations that read the current department will use its current schedule.
+Both routes use the active Employee session cookie. Company, department, designation and joining-date updates are Admin-only responsibilities; the separate Admin employment-update API remains pending. Signup option selection is unaffected. Employee personal-profile edits cannot change the schedule used by Leave calculations.
 
 ## Password recovery
 
@@ -383,10 +383,7 @@ Import feature routers in `src/app.js` and mount them on `apiRouter`. The router
 
 ## Current stage
 
-Implemented: health check, automatic organization lookup initialization, Admin organization maintenance, public signup, Admin registration approval, own employee profile, active-account login, current session lookup, refresh, logout, and password recovery APIs.
-
-Pending: employee directory and Admin employment updates, attendance and corrections, holidays, leave and balance accounting, dashboard, calendar, reports, assets, payslips, notifications, file storage and scheduled jobs. Leave approval email is part of the future leave workflow.
-Implemented: health check, automatic organization lookup initialization, public signup, Admin registration approval, active-account login, current session lookup, refresh, logout, password recovery, eleven Leave APIs (eight core plus three attachments), four Holiday APIs, nineteen Assets APIs (fifteen core plus four request-photo APIs), and eight Payslip APIs.
+Implemented: health check, automatic organization lookup initialization, Admin organization maintenance, public signup, Admin registration approval with a verified joining date, own employee profile, active-account login, current session lookup, refresh, logout, password recovery, Attendance punch-in/out, history and correction APIs, eleven Leave APIs (eight core plus three attachments), four Holiday APIs, nineteen Assets APIs (fifteen core plus four request-photo APIs), and eight Payslip APIs. Startup retains both the Payslip index initialization and the Attendance automatic punch-out job.
 
 Assets supports categories, inventory, direct assignments, additional-equipment requests, repair, confirmed returns and private repair/return photos. It uses real Auth cookies, trusted mutation Origin checks and `Cache-Control: no-store`. See [Assets API](#assets-api) below. Inventory/new-equipment photos, notifications and forced recovery from disabled/departed holders remain outside this scope.
 
@@ -394,9 +391,26 @@ Leave and Holidays are mounted at `/api/leave` and `/api/holidays`. Both use the
 
 To use them, log in at `POST /api/auth/login` and retain the `hrms_session` cookie on the same host. Employees can read their balance, submit/list/view/cancel their own Pending requests, read usage, and list holidays. Admins can review/decide Leave and create/edit/delete holidays. Admin accounts do not have employee self-service Leave access. Paid Leave needs a verified joining date and reconciled usage history; submission also needs a configured department schedule.
 
-Automated integration tests use the main app, login-issued cookies and real JWT/session validation with simulated database calls. Real-account Postman/Atlas checks and MongoDB concurrency still need verification after this integration.
+Automated integration tests use the main app, login-issued cookies and real JWT/session validation with simulated database calls. After the two merge-repair steps, the full suite passed 455 tests. Separate merged-backend acceptance on 7 December completed 103 real HTTP checks using actual Auth, MongoDB and Cloudinary in the existing `test` database. All expected statuses, persisted-state assertions and exact PDF/PNG comparisons passed. The merge conflict markers are resolved, employee self-profile fields are restricted, and the startup index-failure test now asserts that Payslip initialization is actually reached.
 
-Pending: employee profile and directory, Admin organization maintenance, attendance and corrections, shared Leave consumer exports, dashboard, calendar, reports, notifications, profile storage integration, actual provider-deletion acceptance and scheduled jobs. Leave/Assets file integration and all six Payslip phases are complete for the agreed development backend scope. Automated and non-deleting real acceptance passed; the user asked to keep live files and delegated the Postman-equivalent walkthrough to the agent. Production deployment remains separate.
+Pending: employee directory and Admin employment updates, shared employee/Leave consumer services, dashboard, calendar, reports, notification/email workflows, profile-picture storage integration, historical Leave-calendar policy and actual provider-deletion acceptance. The implemented merged core flows passed development integration acceptance below; this does not mark unbuilt features or deployment complete. The user asked to keep live files and delegated the Postman-equivalent walkthrough to the agent. Production deployment remains separate.
+
+### Merged-backend real acceptance — 7 December 2026
+
+| Area | Verified against real dependencies |
+|---|---|
+| Account flow | Signup with active organization IDs; Pending login rejection; approval requires an explicit verified joining date; approved login; repeated approval denied; refresh and logout revoke access as expected |
+| Profile | Real populated organization labels and stored personal edits; employment/account fields rejected, including mixed requests without partial writes; no password/internal fields exposed |
+| Organizations | Public lookups; Admin creates/renames fictional options; duplicate and employee-write denial; deletion of a referenced option denied; deactivation hides it from signup while existing profile labels remain; historical schedule changes denied |
+| Attendance | Location range/accuracy validation with fictional coordinates; one punch-in/out per day, repeat-action denial, own/Admin history and role scopes; real transactional correction approval, duplicate Pending request denial, rejection without time changes and direct correction with stored audit |
+| Automatic punch-out | Real database helper invoked at a controlled historical cutoff for the new fictional employee only; saved 23:59 IST and automatic source. This did not run a global scheduler or modify existing attendance |
+| Leave/Holidays | Non-closure holiday creation/update/filtering and write/duplicate denial; verified-date paid balance; submission, attachment upload, approval, read-only evidence after approval, paginated lists, usage and Pending cancellation. One approved paid day changed available balance 84 → 83 |
+| Assets | Category/inventory/assignment, repair photo upload, approval/completion, return receipt and reissue. Exact PNG retained for the original owner; later holder could not read prior evidence |
+| Payslips | Publication, exact private PDF, foreign denial, correction, withdrawal, denied hidden access, explicit republish, retained Admin original and standard pagination |
+
+All six scenario groups passed, with zero unexpected HTTP statuses. Fingerprints were unchanged for preexisting Leave, Holiday, Asset, AssetRequest, AssetAssignment, Payslip, Attendance and AttendanceCorrection records. Only fictional new business records were created/updated; ordinary authentication sessions and inventory numbering advanced as part of the flows. No provider objects or business records were deleted. Successful organization deletion and live storage cleanup were intentionally skipped. Four uploaded proof files (three PDFs and one PNG) remain retained.
+
+Attendance correction/cutoff history fixtures were created only for the new fictional employee. Device GPS authenticity, full scheduler timing/restarts, new Attendance concurrency/failure variants, SMTP delivery and production hosting were not established by these checks. Existing automated coverage remains distinct from real evidence. No manual Postman repeat is required for the tested backend flows.
 
 ## Payslip API
 

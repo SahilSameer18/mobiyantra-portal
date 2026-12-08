@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Types } from 'mongoose';
 import { Department, Designation } from '../src/modules/organizations/organizations.model.js';
 import { addEmployee, adminEmail, login, organizationOptions, request, signupBody } from './helpers/api-test-fixture.js';
 
@@ -25,12 +24,14 @@ test('employees read only their own profile with organization labels and safe fi
   });
 });
 
-test('employee profile edit saves personal fields and active dropdown selections atomically', async () => {
-  const employee = addEmployee({ phone: signupBody.phone, department: signupBody.department });
+test('employee profile edit saves personal fields and rejects employment changes without partial writes', async () => {
+  const employee = addEmployee({
+    phone: signupBody.phone, company: signupBody.company,
+    department: signupBody.department, designation: signupBody.designation,
+  });
   const other = addEmployee({ email: 'other@example.test', fullName: 'Other Employee' });
-  const newDepartment = await Department.create({ name: 'QA' });
+  const newDepartment = await Department.create({ name: 'QA', workingDays: [1, 2, 3, 4, 5, 6] });
   const newDesignation = await Designation.create({ name: 'QA Engineer' });
-  const inactiveDesignation = await Designation.create({ name: 'Retired Title', isActive: false });
   const { cookies } = await login(200);
   const patch = (status, body, requestOrigin) => request('/employees/me', status, {
     method: 'PATCH', cookies, body, requestOrigin,
@@ -39,27 +40,28 @@ test('employee profile edit saves personal fields and active dropdown selections
   await patch(400, {});
   await patch(400, { dateOfBirth: '2025-02-29' });
   await patch(400, { phone: '123' });
+  const beforeRejectedUpdates = structuredClone(employee);
   for (const body of [
     { _id: other._id }, { company: signupBody.company }, { joinDate: '2026-01-05' },
     { role: 'admin' }, { status: 'disabled' }, { email: other.email },
+    { department: newDepartment._id }, { designation: newDesignation._id },
+    { department: newDepartment._id, designation: newDesignation._id },
   ]) {
     await patch(400, { fullName: 'Blocked', ...body });
+    assert.deepEqual(employee, beforeRejectedUpdates);
   }
-  await patch(400, { department: 'QA' });
-  await patch(400, { department: new Types.ObjectId().toString() });
-  await patch(400, { department: newDepartment._id, designation: inactiveDesignation._id });
+  await patch(400, { department: newDepartment._id });
+  await patch(400, { designation: newDesignation._id });
   assert.equal(employee.fullName, 'Test Employee');
   assert.equal(employee.department, signupBody.department);
   const allowed = { fullName: 'Updated Employee', phone: '9876543211', dateOfBirth: '2000-02-29', gender: 'other' };
-  const result = await patch(200, {
-    ...allowed, fullName: '  Updated Employee  ', department: newDepartment._id, designation: newDesignation._id,
-  });
+  const result = await patch(200, { ...allowed, fullName: '  Updated Employee  ' });
   for (const [field, value] of Object.entries(allowed)) {
     assert.equal(result.json.data[field], value);
     assert.equal(employee[field], value);
   }
   const saved = await request('/employees/me', 200, { cookies });
-  for (const [field, { _id, name }] of [['department', newDepartment], ['designation', newDesignation]]) {
+  for (const { field, record: { _id, name } } of organizationOptions) {
     assert.deepEqual(result.json.data[field], { _id, name });
     assert.deepEqual(saved.json.data[field], { _id, name });
     assert.equal(employee[field], _id);

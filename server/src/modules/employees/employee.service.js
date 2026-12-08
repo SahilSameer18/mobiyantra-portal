@@ -1,5 +1,4 @@
 import { AppError } from '../../utils/AppError.js';
-import { withActiveOrganizationOptions } from '../organizations/organizations.service.js';
 import { Employee } from './employee.model.js';
 
 const pendingEmployee = { role: 'employee', status: 'pending' };
@@ -23,11 +22,11 @@ export function getOwnProfile(id) {
 }
 
 export function updateOwnProfile(id, fields) {
-  return withActiveOrganizationOptions(fields, () => readProfile(Employee.findOneAndUpdate(
+  return readProfile(Employee.findOneAndUpdate(
     { _id: id, role: 'employee', status: 'active' },
     { $set: fields },
     { returnDocument: 'after', runValidators: true },
-  )));
+  ));
 }
 
 export function listPendingRegistrations() {
