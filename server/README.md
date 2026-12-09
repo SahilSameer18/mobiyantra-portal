@@ -393,9 +393,9 @@ Import feature routers in `src/app.js` and mount them on `apiRouter`. The router
 
 ## Current stage
 
-Implemented: health check, automatic organization lookup initialization, Admin organization maintenance, public signup, Admin registration approval with a verified joining date, own employee profile, active-account login, current session lookup, refresh, logout, password recovery, Attendance punch-in/out, history and correction APIs, eleven Leave APIs (eight core plus three attachments), four Holiday APIs, nineteen Assets APIs (fifteen core plus four request-photo APIs), and eight Payslip APIs. Startup retains both the Payslip index initialization and the Attendance automatic punch-out job.
+Implemented: health check, automatic organization lookup initialization, Admin organization maintenance, public signup, Admin registration approval with a verified joining date, own employee profile, active-account login, current session lookup, refresh, logout, password recovery, Attendance punch-in/out, history and correction APIs, eleven Leave APIs (eight core plus three attachments), four Holiday APIs, twenty Assets APIs (fifteen core, four request-photo and one Admin receipt), and eight Payslip APIs. Startup retains both the Payslip index initialization and the Attendance automatic punch-out job.
 
-Assets supports categories, inventory, direct assignments, additional-equipment requests, repair, confirmed returns and private repair/return photos. It uses real Auth cookies, trusted mutation Origin checks and `Cache-Control: no-store`. See [Assets API](#assets-api) below. Inventory/new-equipment photos, notifications and forced recovery from disabled/departed holders remain outside this scope.
+Assets supports categories, inventory, direct assignments, additional-equipment requests, repair, confirmed returns, private repair/return photos and Admin physical receipt from active/disabled holders. It uses real Auth cookies, trusted mutation Origin checks and `Cache-Control: no-store`. See [Assets API](#assets-api) below. Inventory/new-equipment photos and notifications remain outside this scope.
 
 Leave and Holidays are mounted at `/api/leave` and `/api/holidays`. Both use the real `authenticate` middleware before module permission/ownership checks, and responses use `Cache-Control: no-store`. POST/PATCH/DELETE requests use the same trusted-origin check as Auth. Non-browser clients such as Postman can omit Origin and browser fetch-metadata headers.
 
@@ -421,6 +421,18 @@ Pending: employee directory and Admin employment updates, shared employee/Leave 
 All six scenario groups passed, with zero unexpected HTTP statuses. Fingerprints were unchanged for preexisting Leave, Holiday, Asset, AssetRequest, AssetAssignment, Payslip, Attendance and AttendanceCorrection records. Only fictional new business records were created/updated; ordinary authentication sessions and inventory numbering advanced as part of the flows. No provider objects or business records were deleted. Successful organization deletion and live storage cleanup were intentionally skipped. Four uploaded proof files (three PDFs and one PNG) remain retained.
 
 Attendance correction/cutoff history fixtures were created only for the new fictional employee. Device GPS authenticity, full scheduler timing/restarts, new Attendance concurrency/failure variants, SMTP delivery and production hosting were not established by these checks. Existing automated coverage remains distinct from real evidence. No manual Postman repeat is required for the tested backend flows.
+
+## Assets API
+
+Twenty protected routes cover categories, inventory, assignments, equipment/repair/return requests, private request photos and Admin physical receipt. Existing Auth, trusted mutation Origin and no-store rules apply.
+
+`POST /api/assets/:id/recover` lets active Admin confirm physical receipt from an active/disabled employee holder. Strict JSON: `{ "assignmentId": "<current assignment ID>", "received": true, "reason": "Physically received during handover" }`; trimmed reason is 1–1,000 characters, and query/extra fields are rejected. Server-owned actor/time/holder data cannot be supplied by the caller.
+
+In one guarded transaction it closes only the current captured assignment, completes its open return or cancels its open repair with explicit recovery metadata, and makes the equipment available. Original decisions/remarks and retained photos remain unchanged. Inactive categories do not block receipt. No open request is required. Pending returns completed by physical receipt have no invented earlier approval. Merely disabling an account never releases its equipment.
+
+Success: `{ success: true, message: 'Equipment received', data: { asset, receipt, request } }`, where `receipt` contains assignmentId/employeeId/returnedBy/returnedAt/method (`admin_recovery`)/reason and `request` is safe affected metadata or null. Affected requests expose optional `recovery: { receivedBy, receivedAt, reason }` in existing permitted histories. Assignment records retain returnMethod/returnReason with their original issue history. Stale/repeat/conflicting receipt returns 409 and never releases equipment reissued to another assignment. Missing asset is 404; invalid input 400; denied actor 403; missing session 401. Unexpected errors roll back all receipt changes.
+
+Phase 2 verification, 9 December: 579 full-suite passes and 125 real Auth/MongoDB/HTTP assertions, including receipt/repair/reissue races, rollback and retained PNG owner/Admin byte reads with foreign/anonymous denial. Two fictional PNG uploads across the retained test attempts remain stored; no provider deletion, live mail or global worker ran. Employee guard versions/timestamps and Auth display fields legitimately advanced; existing business fields were preserved. Operational Phase 3 was explicitly deferred and is not claimed complete.
 
 ## Payslip API
 

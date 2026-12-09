@@ -89,6 +89,12 @@ export const parseAssetQuery = (input = {}) => parse(assetQuerySchema, input, "I
 export const parseAssignmentInput = input => parse(
   z.object({ employeeId: categoryIdSchema }).strict(), input, "Invalid assignment input",
 );
+
+export const parseAssetRecovery = input => parse(z.object({
+  assignmentId: categoryIdSchema,
+  received: z.literal(true),
+  reason: z.string().trim().min(1).max(1000),
+}).strict(), input, "Confirm receipt and provide a valid assignment and recovery reason");
 export const parseOwnAssetQuery = (input = {}) => parse(
   querySchema.omit({ includeInactive: true }), input, "Invalid equipment list filters",
 );

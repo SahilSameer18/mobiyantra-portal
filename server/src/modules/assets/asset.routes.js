@@ -4,7 +4,7 @@ import { createSingleFileUpload } from '../../middlewares/upload.js';
 import {
   getCategories, addCategory, editCategory, addAsset, getAssets, editAsset, addAssignment, getOwnAssets,
   addEquipmentRequest, getOwnRequests, getRequests, cancelEquipmentRequest, decideEquipmentRequest, completeEquipmentRequest,
-  addAssignedAssetRequest,
+  addAssignedAssetRequest, receiveAsset,
   requireWritablePhoto, uploadRequestPhoto, downloadRequestPhoto, deleteRequestPhoto,
 } from "./asset.controller.js";
 
@@ -61,6 +61,9 @@ assetRouter.get("/", requireAdmin, getAssets);
 
 // POST /api/assets/:id/assignments: Admin issues one available item to an active employee.
 assetRouter.post("/:id/assignments", requireAdmin, addAssignment);
+
+// POST /api/assets/:id/recover: active Admin confirms physical receipt from the current holder.
+assetRouter.post("/:id/recover", requireAdmin, receiveAsset);
 
 // POST /api/assets/:id/requests: current Employee holder requests repair or return of their equipment.
 assetRouter.post("/:id/requests", addAssignedAssetRequest);

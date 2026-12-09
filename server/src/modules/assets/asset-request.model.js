@@ -50,6 +50,15 @@ const requestSchema = new mongoose.Schema(
     decidedAt: { type: Date, default: null },
     remark: { type: String, trim: true, maxlength: 1000, default: null },
     cancelledAt: { type: Date, default: null },
+    // Recovery records Admin's physical receipt without rewriting an earlier decision.
+    recovery: {
+      type: new mongoose.Schema({
+        receivedBy: { type: mongoose.Schema.Types.ObjectId, ref: "Employee", required: true },
+        receivedAt: { type: Date, required: true },
+        reason: { type: String, required: true, maxlength: 1000 },
+      }, { _id: false }),
+      default: null,
+    },
     assetId: { type: mongoose.Schema.Types.ObjectId, ref: "Asset", default: null,
       required: function () { return ["repair", "return"].includes(this.type); } },
     assignmentId: { type: mongoose.Schema.Types.ObjectId, ref: "AssetAssignment", default: null,
