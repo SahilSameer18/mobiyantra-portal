@@ -45,6 +45,8 @@ export const getLeaveDatesInRange = ({ leave, from, to }) => {
   const calendar = getLeaveCalendar(leave);
   if (leave.endDate < from || leave.startDate > to) return [];
   if (!calendar) {
+    // A valid one-day total proves its date without inventing an old weekly schedule.
+    if (leave.startDate === leave.endDate && leave.days === 1) return [leave.startDate];
     throw new AppError("Historical Leave calendar is missing; reconcile Calendar dates", 409);
   }
   const first = Date.parse(`${leave.startDate > from ? leave.startDate : from}T00:00:00.000Z`);

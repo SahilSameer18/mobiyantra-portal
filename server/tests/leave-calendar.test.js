@@ -89,11 +89,39 @@ test('date expansion crosses years and supports the last valid four-digit date',
   assert.deepEqual(getLeaveDatesInRange({ leave: last, from: last.startDate, to: last.endDate }), ['9999-12-31']);
 });
 
-test('Calendar never guesses exact legacy dates or accepts inconsistent saved counts', () => {
+test('Calendar never guesses multi-day legacy dates or accepts inconsistent saved counts', () => {
   for (const record of [{ ...leave(), calendarSnapshot: null }, { ...leave(), days: 7 },
     { ...leave(), calendarSnapshot: { ...leave().calendarSnapshot, capturedAt: 'bad' } }]) {
     assert.throws(() => getLeaveDatesInRange({ leave: record, ...range }), error => error.statusCode === 409);
   }
+});
+
+test('legacy one-day totals prove their date for null or absent snapshots without recalculation', () => {
+  // A Sunday is intentional: today's working schedule is not historical evidence.
+  const record = { startDate: '2028-02-27', endDate: '2028-02-27', days: 1 };
+  for (const row of [record, { ...record, calendarSnapshot: null }]) {
+    assert.deepEqual(getLeaveDatesInRange({ leave: row, from: row.startDate, to: row.endDate }), [row.startDate]);
+    assert.deepEqual(getLeaveDatesInRange({ leave: row, from: '2028-02-01', to: '2028-03-01' }), [row.startDate]);
+    assert.deepEqual(getLeaveDatesInRange({ leave: row, from: '2028-02-28', to: '2028-03-01' }), []);
+    assert.deepEqual(getLeaveDatesInRange({ leave: row, from: '2028-02-01', to: '2028-02-26' }), []);
+  }
+});
+
+test('one-day exception rejects malformed totals/dates and never hides a corrupt saved snapshot', () => {
+  const record = { startDate: '2028-02-28', endDate: '2028-02-28', days: 1 };
+  for (const days of [0, -1, 0.5, 2, '1', NaN, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => getLeaveDatesInRange({ leave: { ...record, days }, ...range }), error => error.statusCode === 409);
+  }
+  for (const row of [{ ...record, startDate: '2028-02-30', endDate: '2028-02-30' },
+    { ...record, calendarSnapshot: {} }, { ...record, calendarSnapshot: { version: 1, capturedAt: 'bad' } }]) {
+    assert.throws(() => getLeaveDatesInRange({ leave: row, ...range }), error => error.statusCode === 409);
+  }
+});
+
+test('legacy multi-day spans remain unprovable even when the stored total is only one', () => {
+  assert.throws(() => getLeaveDatesInRange({ leave: {
+    startDate: '2028-02-28', endDate: '2028-03-01', days: 1, calendarSnapshot: null,
+  }, ...range }), error => error.statusCode === 409);
 });
 
 test('Employee source authenticates the viewer even when there are no candidate employees', async t => {

@@ -125,10 +125,37 @@ test('holiday listings remain distinct while same-date closures yield one boolea
   assert.equal(result.days[2].officeClosed, false); assert.doesNotMatch(JSON.stringify(result), /__v/);
 });
 
-test('missing snapshots and conflicting approved dates are clear errors', async t => {
-  const state = setup(t); state.rows[0].calendarSnapshot = null;
+test('unverifiable multi-day history and conflicting approved dates are clear errors', async t => {
+  const state = setup(t); state.rows = [request(owner, '2028-02-01', '2028-02-03', { calendarSnapshot: null })];
   await assert.rejects(month(), error => error.statusCode === 409);
   state.rows = [request(), request()]; await assert.rejects(month(), error => error.statusCode === 409);
+});
+
+test('legacy one-day dates work through HTTP with safe fields and duplicate protection', async t => {
+  const state = setup(t);
+  state.rows = [request(owner, '2028-02-01', undefined, { calendarSnapshot: null }),
+    request(owner, '2028-02-02', undefined, { calendarSnapshot: null, type: 'permission' })];
+  const path = '?from=2028-02-01&to=2028-02-29';
+  const data = await http(path, state.cookie(owner));
+  assert.equal(data.days[0].onLeaveCount, 1); assert.equal(data.days[1].leave[0].type, 'permission');
+  assert.doesNotMatch(JSON.stringify(data), /SECRET|calendarSnapshot|__v/);
+  state.rows.push({ ...state.rows[0] });
+  await http(path, state.cookie(owner), 409);
+});
+
+test('one-day legacy overview keeps role visibility and distinct upcoming employee totals', async t => {
+  const state = setup(t);
+  state.rows = [request(owner, '2028-02-01', undefined, { calendarSnapshot: null }),
+    request(owner, '2028-02-02', undefined, { calendarSnapshot: null }),
+    request(owner, '2028-02-03', undefined, { calendarSnapshot: null }),
+    request(disabled, '2028-02-02', undefined, { calendarSnapshot: null }),
+    request(pending, '2028-02-02', undefined, { calendarSnapshot: null })];
+  const own = await getCalendarOverview({ viewerId: owner }, { now });
+  assert.equal(own.today.onLeaveCount, 1); assert.equal(own.upcoming.employeeCount, 1);
+  assert.equal(own.upcoming.days.length, 2);
+  const managed = await getCalendarOverview({ viewerId: admin }, { now });
+  assert.equal(managed.upcoming.employeeCount, 2);
+  assert.ok(managed.upcoming.days.every(day => day.leave.every(row => row.employee._id !== pending)));
 });
 
 test('today/upcoming separates today and counts a repeated employee once across dates', async t => {
