@@ -1,4 +1,6 @@
-import { parseReportQuery } from './report.validation.js';
+import { parseReportQuery, parseReportExportQuery } from './report.validation.js';
+import { createReportCsv } from './report.csv.js';
+import { AppError } from '../../utils/AppError.js';
 import { calculateReportStatistics } from './report.calculations.js';
 import { getLeaveReportSource } from '../leave/leave.service.js';
 
@@ -49,5 +51,15 @@ export const getLeaveReport = async input => {
       availability: result.availability,
     },
     pagination: result.pagination,
+  };
+};
+
+export const exportLeaveReport = async ({ actorId, employeeId, query = {} }) => {
+  const filters = parseReportExportQuery(query);
+  const report = await buildLeaveReport({ actorId, employeeId, query: filters });
+  if (!report.availability.canExport) throw new AppError('No requests match these report filters', 409);
+  return {
+    buffer: createReportCsv(report),
+    filename: `leave-report_${report.period.from}_to_${report.period.to}.csv`,
   };
 };

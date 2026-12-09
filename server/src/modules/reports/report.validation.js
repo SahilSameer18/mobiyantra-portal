@@ -12,6 +12,13 @@ const querySchema = z.object({
   limit: z.string().regex(/^[1-9]\d*$/).transform(Number).optional(),
 }).strict();
 
+// Downloads always use the full match; pagination is deliberately not accepted.
+export const parseReportExportQuery = (input = {}) => {
+  const result = querySchema.omit({ page: true, limit: true }).safeParse(input);
+  if (!result.success) throw new AppError('Invalid export filters; omit pagination fields', 400);
+  return result.data;
+};
+
 export const parseReportQuery = (input = {}, { now = new Date() } = {}) => {
   const parsed = querySchema.safeParse(input);
   if (!parsed.success) throw new AppError('Invalid report filters', 400);

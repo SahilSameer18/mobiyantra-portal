@@ -6,6 +6,7 @@ import { Employee } from '../src/modules/employees/employee.model.js';
 import { Leave } from '../src/modules/leave/leave.model.js';
 import { createCalendarSnapshot } from '../src/modules/leave/leave.calculations.js';
 import { getTodayIST } from '../src/utils/dates.js';
+import { parseCsv } from './helpers/csv.js';
 
 Object.assign(process.env, { NODE_ENV: 'test', MONGODB_URI: 'mongodb://127.0.0.1:27017/hrms_test',
   CLIENT_ORIGIN: 'http://localhost:5173', JWT_SECRET: 'a'.repeat(64) });
@@ -215,10 +216,89 @@ test('partial legacy allocation returns reconciliation; unexpected source errors
   assert.deepEqual(failure, { success: false, message: 'Internal server error' });
 });
 
-test('oversized result fails clearly and CSV routes are not claimed as implemented', async t => {
+test('oversized JSON and CSV results fail clearly without partial attachments', async t => {
   const state = setup(t), cookie = state.cookie(ownerId);
   state.rows = Array(5001).fill(state.rows[0]);
   await read(ownPath + '?' + range, cookie, 413);
-  await read(ownPath + '/export?' + range, cookie, 404);
-  await read(adminPath + '/export?' + range, state.cookie(adminId), 404);
+  await read(ownPath + '/export?' + range, cookie, 413);
+  await read(adminPath + '/export?' + range, state.cookie(adminId), 413);
+});
+
+async function csv(path, cookie) {
+  const response = await fetch(base + path, { headers: { Cookie: cookie } });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.match(response.headers.get('content-type'), /^text\/csv; charset=utf-8$/);
+  assert.match(response.headers.get('content-disposition'), /^attachment; filename="leave-report_\d{4}-\d{2}-\d{2}_to_\d{4}-\d{2}-\d{2}\.csv"$/);
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+  return parseCsv(Buffer.from(await response.arrayBuffer()).toString('utf8'));
+}
+
+test('own/Admin CSV includes every match and reconciles to paginated JSON/chart data', async t => {
+  const state = setup(t), ownerCookie = state.cookie(ownerId);
+  const json = await read(ownPath + '?' + range + '&page=99&limit=1', ownerCookie);
+  const own = await csv(ownPath + '/export?' + range, ownerCookie);
+  const admin = await csv(adminPath + '/export?' + range, state.cookie(adminId));
+  assert.equal(json.data.requests.length, 0);
+  assert.equal(own.rows.length, json.data.summary.totalRequests);
+  assert.equal(admin.rows.length, own.rows.length);
+  for (const status of ['pending', 'approved', 'rejected', 'cancelled']) {
+    assert.equal(own.rows.filter(row => row.Status === status).length, json.data.summary[status]);
+  }
+  for (const [label, field] of [['Paid', 'paidApprovedDays'], ['Permission', 'permissionApprovedDays']]) {
+    assert.equal(own.rows.filter(row => row['Leave Type'] === label).reduce((sum, row) => sum + Number(row['Approved Working Days In Period']), 0), json.data.summary[field]);
+  }
+  assert.deepEqual(own.rows.map(row => row['Request ID']), admin.rows.map(row => row['Request ID']));
+  assert.ok(!JSON.stringify(own).includes('PRIVATE'));
+});
+
+test('CSV routes enforce session/role/target access and strict non-paginated filters', async t => {
+  const state = setup(t), cookie = state.cookie(ownerId);
+  for (const path of [ownPath + '/export', adminPath + '/export']) await read(path, undefined, 401);
+  await read(ownPath + '/export?' + range, state.cookie(adminId), 403);
+  await read(adminPath + '/export?' + range, cookie, 403);
+  for (const suffix of ['page=1', 'limit=20', 'status=all', 'type=paid&type=permission', 'actorId=' + adminId, 'format=pdf']) {
+    await read(ownPath + '/export?' + range + '&' + suffix, cookie, 400);
+  }
+  await read('/reports/leave/employees/bad/export?' + range, state.cookie(adminId), 400);
+  state.revoked = true; await read(ownPath + '/export?' + range, cookie, 401);
+});
+
+test('filtered zero-Approved-day CSV works; an empty selection gives JSON 409 without attachment headers', async t => {
+  const state = setup(t), cookie = state.cookie(ownerId);
+  const pending = await csv(ownPath + '/export?' + range + '&status=pending', cookie);
+  assert.equal(pending.rows.length, 1);
+  assert.equal(pending.rows[0].Status, 'pending');
+  assert.equal(pending.rows[0]['Approved Working Days In Period'], '0');
+  const response = await fetch(base + ownPath + '/export?' + range + '&status=pending&type=permission', { headers: { Cookie: cookie } });
+  assert.equal(response.status, 409);
+  assert.equal(response.headers.get('content-disposition'), null);
+  assert.match(response.headers.get('content-type'), /application\/json/);
+});
+
+test('Admin can export disabled target history while inactive actors cannot export', async t => {
+  const state = setup(t); state.people.get(ownerId).status = 'disabled';
+  assert.equal((await csv(adminPath + '/export?' + range, state.cookie(adminId))).rows.length, 5);
+  await read(ownPath + '/export?' + range, state.cookie(ownerId), 403);
+});
+
+test('CSV handles dangerous/multiline identity and returns safe JSON for data/source/byte failures', async t => {
+  const state = setup(t), cookie = state.cookie(ownerId);
+  state.people.get(ownerId).fullName = '=SUM(1), "नमस्ते"\r\nSecond line';
+  const parsed = await csv(ownPath + '/export?' + range, cookie);
+  assert.equal(parsed.rows[0]['Employee Name'], "'" + state.people.get(ownerId).fullName);
+  state.rows[0].calendarSnapshot = null; state.rows[0].endDate = '2028-02-08'; state.rows[0].days = 2;
+  await read(ownPath + '/export?from=2028-02-08&to=2028-02-09', cookie, 409);
+  state.failSource = true;
+  const failure = await read(ownPath + '/export?' + range, cookie, 500);
+  assert.equal(failure.message, 'Internal server error');
+  state.failSource = false;
+  state.people.get(ownerId).fullName = 'A'.repeat(3 * 1024 * 1024);
+  const tooLarge = await fetch(base + ownPath + '/export?' + range + '&status=pending', { headers: { Cookie: cookie } });
+  assert.equal(tooLarge.status, 200, 'One row still fits');
+  await tooLarge.arrayBuffer();
+  const oversized = await fetch(base + ownPath + '/export?' + range, { headers: { Cookie: cookie } });
+  assert.equal(oversized.status, 413);
+  assert.equal(oversized.headers.get('content-disposition'), null);
+  assert.equal((await oversized.json()).success, false);
 });
