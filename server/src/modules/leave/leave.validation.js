@@ -99,3 +99,53 @@ export const parseLeaveUsageQuery = (input = {}) => {
   if (!result.success) throw new AppError("Enter a valid usage year", 400);
   return result.data.year ?? Number(getTodayIST().slice(0, 4));
 };
+
+const calendarSnapshotSchema = z.object({
+  version: z.literal(1),
+  departmentId: z.string().regex(/^[a-f\d]{24}$/i),
+  workingDays: z.array(z.number().int().min(1).max(7)).min(1).max(7),
+  officeClosedDates: z.array(z.string().refine(isDateOnly)),
+  capturedAt: z.date(),
+}).strict();
+
+export const parseCalendarSnapshot = (snapshot, { startDate, endDate }) => {
+  const plain = snapshot?.toObject ? snapshot.toObject() : snapshot;
+  const result = calendarSnapshotSchema.safeParse(plain && {
+    ...plain, departmentId: String(plain.departmentId),
+  });
+  if (!result.success) throw new AppError("Leave calendar snapshot needs reconciliation", 409);
+  const data = result.data;
+  if (new Set(data.workingDays).size !== data.workingDays.length
+      || new Set(data.officeClosedDates).size !== data.officeClosedDates.length
+      || data.officeClosedDates.some(date => date < startDate || date > endDate)) {
+    throw new AppError("Leave calendar snapshot needs reconciliation", 409);
+  }
+  return data;
+};
+
+const sharedLeaveRangeSchema = z.object({
+  from: z.string().refine(isDateOnly),
+  to: z.string().refine(isDateOnly),
+}).strict();
+
+export const parseSharedLeaveRange = (input) => {
+  const result = sharedLeaveRangeSchema.safeParse(input);
+  if (!result.success || result.data.from > result.data.to) {
+    throw new AppError("Provide a valid inclusive Leave date range", 400);
+  }
+  return result.data;
+};
+
+export const parseSharedLeaveHistory = (input) => {
+  const result = sharedLeaveRangeSchema.extend({
+    status: z.enum(["pending", "approved", "rejected", "cancelled"]).optional(),
+    page: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).default(1),
+    limit: z.number().int().min(1).max(100).default(20),
+  }).strict().safeParse(input);
+  if (!result.success) throw new AppError("Invalid shared Leave history filters", 400);
+  parseSharedLeaveRange({ from: result.data.from, to: result.data.to });
+  if (!Number.isSafeInteger((result.data.page - 1) * result.data.limit)) {
+    throw new AppError("Requested page is too large", 400);
+  }
+  return result.data;
+};

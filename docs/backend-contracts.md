@@ -275,7 +275,7 @@ Never duplicate balance or working-day calculations in Dashboard, Calendar, or R
 
 ### Minimum internal service interfaces
 
-These are **working contracts to implement**, not existing functions. The core Leave APIs now exist, but `getLeaveSummary`, `listEmployeeLeaveRequests`, and `listCalendarLeave` below remain proposed consumer interfaces. Current `getLeaveBalance({ employeeId })` uses today in IST and returns accrued/used/available fields; it does not accept a client-selected future date. Coordinate consumer exports with the lead before importing them. Use named exports and plain objects. Authenticated actor ID comes from the controller; services must enforce ownership/authorization for supplied targets.
+Leave's `getLeaveSummary` and `listEmployeeLeaveRequests` are implemented internal exports in `leave.service.js` (9 December 2026); `listCalendarLeave` remains proposed for Phase 3. Other proposed source interfaces must be verified against their owning module before importing. Current `getLeaveBalance({ employeeId })` uses today in IST; it does not accept a future date. Use named exports and plain objects. Controllers supply the authenticated actor ID separately from the target employee; shared Leave reads verify the stored active actor and allow employees only their own history, or Admin employee history including disabled targets.
 
 ```js
 // employees/employee.service.js — Teammate A
@@ -294,20 +294,23 @@ getTodayAttendance({ employeeId })
 getLeaveBalance({ employeeId })
 // -> { asOfDate, paidAccruedDays, paidUsedDays, paidAvailableDays,
 //      permissionUnlimited: true, permissionPaid: false }
-// implemented: uses today in IST; the consumer interfaces below remain proposals
+// implemented: uses today in IST; separate from selected-range summaries
 
-getLeaveSummary({ employeeId, from, to })
+getLeaveSummary({ actorId, employeeId, from, to })
 // -> { from, to, totalRequests, approved, pending, rejected, cancelled,
 //      paidApprovedDays, permissionApprovedDays }
-// working default: requests starting in inclusive range; approved day totals
-// count applicable leave dates inside range; document this distinction in UI
+// implemented: inclusive overlap (startDate <= to && endDate >= from)
+// each request counts once; approved days are clipped to the selected range
 
-listEmployeeLeaveRequests({ employeeId, from, to, status })
-// -> { items, counts }; each item's minimum fields:
+listEmployeeLeaveRequests({ actorId, employeeId, from, to, status, page = 1, limit = 20 })
+// implemented -> { items, counts, pagination }; each item contains only:
 // { _id, type, startDate, endDate, days, status, createdAt }
 // type: 'paid' | 'permission'
 // status: 'pending' | 'approved' | 'rejected' | 'cancelled'
 // Pending owner cancellation only; Approved leave cannot be cancelled
+// days is the stored WHOLE-request count, not clipped to the selected range
+// page/limit are integers; limit <= 100; order createdAt desc, _id desc
+// status filters rows/page total; counts retain all statuses in the overlap scope
 
 listCalendarLeave({ viewerId, from, to })
 // -> approved, authorized date entries only:
@@ -325,7 +328,9 @@ createNotification({ recipientId, eventKey, type, title, message })
 // -> { _id }; return the existing record ID on an identical event retry
 ```
 
-The calendar visibility policy must be settled before `listCalendarLeave` exposes real coworker records. Range/summary definitions above are implementation defaults for development, not claims about the old portal. Keep summaries and exports consistent if those defaults change.
+New Leave requests store a private versioned calendar snapshot with their calculated days. Snapshot-backed approval returns 409 and stays Pending if effective counted dates changed, even with an unchanged total. Rejection/cancellation are unchanged; legacy Pending approvals retain existing behavior. Snapshot-backed monthly/range allocation uses the saved basis. Fully contained legacy Approved records use stored days; partial-range summary allocation without a snapshot returns 409 requiring historical reconciliation. Existing public request lists retain their start-date filters and rich permitted fields. Snapshots are not included in public responses.
+
+Employees seeing approved Calendar Leave across all four companies is confirmed. Historical/disabled roster treatment and the Calendar source remain Phase 3 work; no Calendar endpoint is supplied here. These shared functions add no HTTP routes or new balance counter.
 
 Contract behavior: invalid inputs fail with the agreed validation error; a requested employee that does not exist is an error, not a zero balance. A valid employee with no requests gets an empty list/zero counts. A valid employee with no punch gets `not_punched_in` and null timestamps. A zero leave balance is a real calculated result, not a fallback when source data fails. `getLeaveBalance` must not invent opening balances while accrual policy or migration data is unavailable.
 
@@ -529,6 +534,7 @@ await getLeaveBalance({
 ({ asOfDate: '2026-11-26', paidAvailableDays: 6, permissionUnlimited: true });
 
 await getLeaveSummary({
+  actorId: '100000000000000000000001',
   employeeId: '100000000000000000000001',
   from: '2026-11-01',
   to: '2026-11-30',
@@ -549,7 +555,7 @@ await getLeaveSummary({
 
 The six-day balance cannot be inferred from these four records. Real balance integration requires authoritative credits/opening history and settled accrual rules. Do not put a hardcoded six in Leave or Dashboard to make a fixture pass.
 
-Call `listEmployeeLeaveRequests` with Alex's `employeeId` and the same November range. It returns the four request summary rows above without `employeeId`, ordered by `createdAt` descending (IDs ending `002`, `003`, `001`, `004`). A `pending` status filter returns only ID ending `002` and keeps the counts for all statuses in the range.
+Call `listEmployeeLeaveRequests` with Alex's authenticated `actorId`, target `employeeId`, and the same November range. It returns `{ items, counts, pagination }`; minimal rows exclude `employeeId` and private details, ordered by `createdAt` descending then `_id` descending. A `pending` status filter returns only Pending rows while keeping all-status counts in the range. These are fictional examples; exact partial-range totals need saved calendar evidence for older records.
 
 **Calendar and holidays:**
 

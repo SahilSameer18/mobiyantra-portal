@@ -101,7 +101,7 @@ function setup(t, options = {}) {
 
 test("input validation rejects privilege fields, unsupported types, missing reasons, and bad dates", () => {
   for (const invalid of [undefined, null, {}, { ...input, employeeId }, { ...input, status: "approved" },
-    { ...input, days: 1 }, { ...input, attachment: "https://example.test/file" },
+    { ...input, days: 1 }, { ...input, calendarSnapshot: {} }, { ...input, attachment: "https://example.test/file" },
     { ...input, type: "wfh" }, { ...input, reason: "  " },
     { ...input, startDate: "2026-02-30" },
     { ...input, startDate: getTodayIST() },
@@ -125,6 +125,11 @@ test("submission counts Monday/Friday, excludes closures, and creates pending wi
   assert.equal(leave.status, "pending");
   assert.equal(leave.employeeId.toString(), employeeId);
   assert.equal(state.created.length, 1);
+  assert.deepEqual(state.created[0].calendarSnapshot.workingDays, [1, 2, 3, 4, 5]);
+  assert.deepEqual(state.created[0].calendarSnapshot.officeClosedDates, [dateAt(2)]);
+  assert.equal(state.created[0].calendarSnapshot.departmentId, departmentId);
+  assert.ok(state.created[0].calendarSnapshot.capturedAt instanceof Date);
+  assert.equal(Object.hasOwn(leave, "calendarSnapshot"), false);
   assert.equal(state.lockWrites, 1);
   assert.equal(leave.decidedBy, null);
   assert.equal(Object.hasOwn(leave, "__v"), false);

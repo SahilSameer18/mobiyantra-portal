@@ -5,6 +5,15 @@ import { storedFileSchema } from "../../utils/storedFileSchema.js";
 const attachmentSchema = storedFileSchema.clone();
 attachmentSchema.add({ uploadedAt: { type: Date, required: true, default: Date.now } });
 
+// Private calculation evidence; business consistency is checked by the service.
+const calendarSnapshotSchema = new mongoose.Schema({
+  version: { type: Number, required: true, enum: [1] },
+  departmentId: { type: mongoose.Schema.Types.ObjectId, required: true },
+  workingDays: { type: [Number], required: true, default: undefined },
+  officeClosedDates: { type: [String], required: true, default: undefined },
+  capturedAt: { type: Date, required: true },
+}, { _id: false });
+
 const leaveSchema = new mongoose.Schema(
   {
     employeeId: {
@@ -46,6 +55,7 @@ const leaveSchema = new mongoose.Schema(
     },
     reason: { type: String, required: true, trim: true },
     attachment: { type: attachmentSchema, default: null, select: false },
+    calendarSnapshot: { type: calendarSnapshotSchema, default: null, select: false },
     status: {
       type: String,
       enum: ["pending", "approved", "rejected", "cancelled"],

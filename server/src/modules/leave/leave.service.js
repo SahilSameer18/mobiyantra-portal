@@ -1,12 +1,89 @@
 import mongoose from "mongoose";
 import { Employee } from "../employees/employee.model.js";
 import { Leave } from "./leave.model.js";
-import { calculateLeaveBalance, calculateMonthlyUsage } from "./leave.calculations.js";
+import {
+  calculateLeaveBalance, calculateMonthlyUsage, createCalendarSnapshot,
+  assertUnchangedLeaveDates, countLeaveDaysInRange,
+} from "./leave.calculations.js";
 import { AppError } from "../../utils/AppError.js";
 import { countWorkingDays } from "../../utils/workingDays.js";
-import { parseLeaveListQuery, parseLeaveRequest, parseLeaveUsageQuery, parseAdminLeaveListQuery, parseLeaveDecision } from "./leave.validation.js";
+import {
+  parseLeaveListQuery, parseLeaveRequest, parseLeaveUsageQuery, parseAdminLeaveListQuery,
+  parseLeaveDecision, parseSharedLeaveRange, parseSharedLeaveHistory,
+} from "./leave.validation.js";
 import { isDateOnly } from "../../utils/dates.js";
 import { serializeLeaveAttachment } from './leave-attachment.service.js';
+
+const loadLeaveCalendar = async (departmentId, range, session) => {
+  const { Department, Holiday } = mongoose.models;
+  if (!Department || !Holiday) throw new AppError("Department and holiday calendar setup is not ready", 503);
+  const department = await Department.findById(departmentId).select("workingDays").session(session);
+  if (!department) throw new AppError("Employee department is not configured", 409);
+  const holidays = await Holiday.find({
+    officeClosed: true, date: { $gte: range.startDate, $lte: range.endDate },
+  }).select("date").session(session);
+  return createCalendarSnapshot({
+    departmentId, workingDays: department.workingDays,
+    officeClosedDates: holidays.map(holiday => holiday.date),
+    startDate: range.startDate, endDate: range.endDate,
+  });
+};
+
+const authorizeLeaveHistory = async (actorId, employeeId) => {
+  if (!mongoose.isObjectIdOrHexString(actorId) || !mongoose.isObjectIdOrHexString(employeeId)) {
+    throw new AppError("Invalid account or employee ID", 400);
+  }
+  const actor = await Employee.findById(actorId).select("role status");
+  if (!actor) throw new AppError("Account not found", 404);
+  if (actor.status !== "active" || !["employee", "admin"].includes(actor.role)) {
+    throw new AppError("Leave access is not allowed", 403);
+  }
+  const ownHistory = new mongoose.Types.ObjectId(actorId).equals(employeeId);
+  if (actor.role !== "admin" && !ownHistory) {
+    throw new AppError("Leave history access is not allowed", 403);
+  }
+  const target = ownHistory
+    ? actor : await Employee.findById(employeeId).select("role status");
+  if (!target || target.role !== "employee") throw new AppError("Employee not found", 404);
+  // An active Admin may inspect retained history for disabled employee accounts.
+};
+
+const overlappingLeaveFilter = (employeeId, { from, to }) => ({
+  employeeId: new mongoose.Types.ObjectId(employeeId),
+  startDate: { $lte: to }, endDate: { $gte: from },
+});
+
+// Internal source for Reports/Dashboard; these totals are not a paid balance.
+export const getLeaveSummary = async ({ actorId, employeeId, from, to }) => {
+  const range = parseSharedLeaveRange({ from, to });
+  await authorizeLeaveHistory(actorId, employeeId);
+  const requests = await Leave.find(overlappingLeaveFilter(employeeId, range))
+    .select("type status startDate endDate days +calendarSnapshot").lean();
+  const summary = {
+    ...range, totalRequests: requests.length, approved: 0, pending: 0, rejected: 0, cancelled: 0,
+    paidApprovedDays: 0, permissionApprovedDays: 0,
+  };
+  for (const leave of requests) {
+    if (!["approved", "pending", "rejected", "cancelled"].includes(leave.status)
+        || !["paid", "permission"].includes(leave.type)) {
+      throw new AppError("Leave type/status needs reconciliation", 409);
+    }
+    summary[leave.status] += 1;
+    if (leave.status === "approved") {
+      const field = leave.type === "paid" ? "paidApprovedDays" : "permissionApprovedDays";
+      summary[field] += countLeaveDaysInRange({ leave, ...range });
+      if (!Number.isSafeInteger(summary[field])) throw new AppError("Leave totals need reconciliation", 409);
+    }
+  }
+  return summary;
+};
+
+// Internal minimal history; private reasons/documents stay in the existing detail APIs.
+export const listEmployeeLeaveRequests = async ({ actorId, employeeId, ...input }) => {
+  const filters = parseSharedLeaveHistory(input);
+  await authorizeLeaveHistory(actorId, employeeId);
+  return listLeaveRequests(filters, employeeId, false, true);
+};
 
 const getPaidUsedDays = async (employeeId, session) => {
   const query = Leave.find({
@@ -89,12 +166,14 @@ export const createLeaveRequest = async ({ employeeId, input }) => {
       .select("date")
       .session(session);
 
-    const days = countWorkingDays({
+    const calendarSnapshot = createCalendarSnapshot({
+      departmentId: employee.department,
       startDate: data.startDate,
       endDate: data.endDate,
       workingDays: department.workingDays,
       officeClosedDates: holidays.map((holiday) => holiday.date),
     });
+    const days = countWorkingDays({ startDate: data.startDate, endDate: data.endDate, ...calendarSnapshot });
     if (days === 0)
       throw new AppError("Request must include a working day", 400);
 
@@ -128,6 +207,7 @@ export const createLeaveRequest = async ({ employeeId, input }) => {
           endDate: data.endDate,
           reason: data.reason,
           days,
+          calendarSnapshot,
           status: "pending",
         },
       ],
@@ -182,11 +262,13 @@ export const getAdminLeaveRequests = async ({ actorId, query = {} }) => {
 };
 
 // Both lists use identical filtering/count rules; only Admin receives identity.
-const listLeaveRequests = async (filters, employeeId, includeEmployee = false) => {
+const listLeaveRequests = async (filters, employeeId, includeEmployee = false, sharedHistory = false) => {
   // Aggregation does not cast IDs automatically, unlike normal Mongoose queries.
   const match = employeeId ? { employeeId: new mongoose.Types.ObjectId(employeeId) } : {};
   if (filters.type) match.type = filters.type;
-  if (filters.from || filters.to) {
+  if (sharedHistory) {
+    Object.assign(match, overlappingLeaveFilter(employeeId, filters));
+  } else if (filters.from || filters.to) {
     match.startDate = {};
     if (filters.from) match.startDate.$gte = filters.from;
     if (filters.to) match.startDate.$lte = filters.to;
@@ -237,12 +319,14 @@ const listLeaveRequests = async (filters, employeeId, includeEmployee = false) =
               startDate: 1,
               endDate: 1,
               days: 1,
-              reason: 1,
-              attachment: {
-                $cond: [{ $ifNull: ['$attachment', false] }, {
-                  mimeType: '$attachment.mimeType', sizeBytes: '$attachment.sizeBytes', uploadedAt: '$attachment.uploadedAt',
-                }, null],
-              },
+              ...(!sharedHistory ? {
+                reason: 1,
+                attachment: {
+                  $cond: [{ $ifNull: ['$attachment', false] }, {
+                    mimeType: '$attachment.mimeType', sizeBytes: '$attachment.sizeBytes', uploadedAt: '$attachment.uploadedAt',
+                  }, null],
+                },
+              } : {}),
               status: 1,
               createdAt: 1,
               ...(includeEmployee ? {
@@ -272,7 +356,10 @@ const listLeaveRequests = async (filters, employeeId, includeEmployee = false) =
   }
   const total = filters.status ? counts[filters.status] : counts.total;
   return {
-    items: (result?.items ?? []).map(item => ({ ...item, attachment: serializeLeaveAttachment(item.attachment, item._id) })),
+    items: (result?.items ?? []).map(item => sharedHistory ? {
+      _id: item._id, type: item.type, startDate: item.startDate, endDate: item.endDate,
+      days: item.days, status: item.status, createdAt: item.createdAt,
+    } : { ...item, attachment: serializeLeaveAttachment(item.attachment, item._id) }),
     counts,
     pagination: {
       page: filters.page,
@@ -381,7 +468,7 @@ export const decideLeaveRequest = async ({ actorId, requestId, input }) => {
     }
 
     const leave = await Leave.findById(requestId)
-      .select("employeeId type status startDate endDate days").session(session);
+      .select("employeeId type status startDate endDate days +calendarSnapshot").session(session);
     if (!leave) throw new AppError("Leave request not found", 404);
     if (leave.status !== "pending") {
       throw new AppError("Only Pending leave requests can be decided", 409);
@@ -390,7 +477,7 @@ export const decideLeaveRequest = async ({ actorId, requestId, input }) => {
     // Lock the TARGET employee, so approvals, submission, and cancellation conflict/retry.
     const employee = await Employee.findOneAndUpdate(
       { _id: leave.employeeId }, { $inc: { __v: 1 } }, { returnDocument: "after", session },
-    ).select("role status joinDate");
+    ).select("role status joinDate department");
     if (!employee || employee.role !== "employee" || employee.status !== "active") {
       throw new AppError("Leave decisions require an active employee account", 409);
     }
@@ -403,6 +490,10 @@ export const decideLeaveRequest = async ({ actorId, requestId, input }) => {
         throw new AppError("Leave dates, type, or day count need reconciliation", 409);
       }
       // Do not apply future-only submission rules: old Pending requests may be reviewed.
+      if (leave.calendarSnapshot != null) {
+        const currentCalendar = await loadLeaveCalendar(employee.department, leave, session);
+        assertUnchangedLeaveDates(leave, currentCalendar);
+      }
       const overlap = await Leave.exists({
         _id: { $ne: requestId }, employeeId: leave.employeeId, status: "approved",
         startDate: { $lte: leave.endDate }, endDate: { $gte: leave.startDate },
@@ -453,9 +544,10 @@ export const getMyMonthlyUsage = async ({ employeeId, query = {} }) => {
     employeeId, type: "paid", status: "approved",
     startDate: { $lte: `${yearText}-12-31` },
     endDate: { $gte: `${yearText}-01-01` },
-  }).select("startDate endDate days");
+  }).select("startDate endDate days +calendarSnapshot");
 
-  const crossMonth = requests.filter((leave) => leave.startDate?.slice(0, 7) !== leave.endDate?.slice(0, 7));
+  const crossMonth = requests.filter((leave) => leave.calendarSnapshot == null
+    && leave.startDate?.slice(0, 7) !== leave.endDate?.slice(0, 7));
   let workingDays;
   let officeClosedDates = [];
   if (crossMonth.length) {
