@@ -4,15 +4,16 @@ import { listCalendarEmployees } from "../employees/employee.service.js";
 import { Leave } from "./leave.model.js";
 import {
   calculateLeaveBalance, calculateMonthlyUsage, createCalendarSnapshot,
-  assertUnchangedLeaveDates, countLeaveDaysInRange, getLeaveDatesInRange,
+  assertUnchangedLeaveDates, countLeaveDaysInRange, getLeaveDatesInRange, getLeaveCalendar,
 } from "./leave.calculations.js";
 import { AppError } from "../../utils/AppError.js";
 import { countWorkingDays } from "../../utils/workingDays.js";
 import {
   parseLeaveListQuery, parseLeaveRequest, parseLeaveUsageQuery, parseAdminLeaveListQuery,
   parseLeaveDecision, parseSharedLeaveRange, parseSharedLeaveHistory, parseCalendarLeaveRange,
+  parseLeaveReportScope, validateLeaveReportRecord, LEAVE_REPORT_MAX_ROWS,
 } from "./leave.validation.js";
-import { isDateOnly } from "../../utils/dates.js";
+import { isDateOnly, getTodayIST } from "../../utils/dates.js";
 import { serializeLeaveAttachment } from './leave-attachment.service.js';
 
 const loadLeaveCalendar = async (departmentId, range, session) => {
@@ -30,11 +31,14 @@ const loadLeaveCalendar = async (departmentId, range, session) => {
   });
 };
 
-const authorizeLeaveHistory = async (actorId, employeeId) => {
+const authorizeLeaveHistory = async (actorId, employeeId, { session, report = false } = {}) => {
   if (!mongoose.isObjectIdOrHexString(actorId) || !mongoose.isObjectIdOrHexString(employeeId)) {
     throw new AppError("Invalid account or employee ID", 400);
   }
-  const actor = await Employee.findById(actorId).select("role status");
+  const fields = report ? 'role status fullName joinDate' : 'role status';
+  const actorQuery = Employee.findById(actorId).select(fields);
+  if (session) actorQuery.session(session);
+  const actor = await actorQuery;
   if (!actor) throw new AppError("Account not found", 404);
   if (actor.status !== "active" || !["employee", "admin"].includes(actor.role)) {
     throw new AppError("Leave access is not allowed", 403);
@@ -43,10 +47,15 @@ const authorizeLeaveHistory = async (actorId, employeeId) => {
   if (actor.role !== "admin" && !ownHistory) {
     throw new AppError("Leave history access is not allowed", 403);
   }
-  const target = ownHistory
-    ? actor : await Employee.findById(employeeId).select("role status");
+  let target = actor;
+  if (!ownHistory) {
+    const targetQuery = Employee.findById(employeeId).select(fields);
+    if (session) targetQuery.session(session);
+    target = await targetQuery;
+  }
   if (!target || target.role !== "employee") throw new AppError("Employee not found", 404);
   // An active Admin may inspect retained history for disabled employee accounts.
+  return target;
 };
 
 const overlappingLeaveFilter = (employeeId, { from, to }) => ({
@@ -128,6 +137,54 @@ const getPaidUsedDays = async (employeeId, session) => {
     }
     return total + leave.days;
   }, 0);
+};
+
+// One authorized snapshot supplies reporting rows and today's unfiltered balance.
+// Public Leave reads keep their existing contracts; Reports never receives calendars.
+export const getLeaveReportSource = async ({ actorId, employeeId, filters }, { now = new Date() } = {}) => {
+  const scope = parseLeaveReportScope(filters);
+  const asOfDate = getTodayIST(now);
+  return mongoose.connection.transaction(async session => {
+    const target = await authorizeLeaveHistory(actorId, employeeId, { session, report: true });
+    if (!['active', 'disabled'].includes(target.status)) {
+      throw new AppError('Employee report access is not allowed', 403);
+    }
+    if (typeof target.fullName !== 'string' || !target.fullName.trim()) {
+      throw new AppError('Employee report identity needs reconciliation', 409);
+    }
+    const requests = await Leave.find({
+      ...overlappingLeaveFilter(employeeId, scope),
+      ...(scope.type ? { type: scope.type } : {}),
+      ...(scope.status ? { status: scope.status } : {}),
+    }).sort({ createdAt: -1, _id: -1 }).limit(LEAVE_REPORT_MAX_ROWS + 1)
+      .select('type status startDate endDate days createdAt +calendarSnapshot').session(session).lean();
+    if (requests.length > LEAVE_REPORT_MAX_ROWS) {
+      throw new AppError('Report has too many requests; choose a narrower period or filters', 413);
+    }
+    const rows = requests.map(leave => {
+      validateLeaveReportRecord(leave);
+      getLeaveCalendar(leave); // Saved counts must be internally consistent in any state.
+      return {
+        _id: String(leave._id), type: leave.type, status: leave.status,
+        startDate: leave.startDate, endDate: leave.endDate,
+        requestWorkingDays: leave.days,
+        approvedWorkingDaysInPeriod: leave.status === 'approved'
+          ? countLeaveDaysInRange({ leave, ...scope }) : 0,
+        appliedAt: leave.createdAt.toISOString(),
+      };
+    });
+    let currentBalance;
+    if (target.status === 'disabled' || !target.joinDate) {
+      currentBalance = { status: 'unavailable', asOfDate, data: null,
+        reason: target.status === 'disabled' ? 'employee_disabled' : 'joining_date_missing' };
+    } else {
+      if (!isDateOnly(target.joinDate)) throw new AppError('Employee joining date needs reconciliation', 409);
+      const paidUsedDays = await getPaidUsedDays(employeeId, session);
+      currentBalance = { status: 'available', asOfDate, reason: null,
+        data: calculateLeaveBalance({ joinDate: target.joinDate, paidUsedDays, asOfDate }) };
+    }
+    return { employee: { _id: new mongoose.Types.ObjectId(employeeId).toHexString(), fullName: target.fullName }, rows, currentBalance };
+  }, { readConcern: { level: 'snapshot' }, readPreference: 'primary' });
 };
 
 export const getLeaveBalance = async ({ employeeId }) => {

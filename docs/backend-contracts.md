@@ -362,7 +362,17 @@ const leaveBalance = {
 };
 ```
 
-Reports initially concern personal leave, not payroll or company-wide attendance. CSV export is a **working proposal**, not a confirmed format. Finalize format/columns before that feature is considered complete. Safely serialize untrusted cell values if CSV is selected.
+Reports scope is confirmed as personal Leave plus active Admin reports for one selected employee, with CSV export; combined company/department, payroll and Attendance reporting are outside this version. Reports Phase 1 foundation is implemented (9 December 2026); all four proposed HTTP report/export routes remain unmounted until Phases 2–3.
+
+`buildLeaveReport({ actorId, employeeId, query = {} })` is implemented in `reports/report.service.js`. It defaults to the current IST calendar year, accepts inclusive `from`/`to` (both or neither, max 366 dates), optional supported `type`/`status`, and string query `page`/`limit` (defaults 1/20, max limit 100). Unknown fields, repeated/object inputs and unsafe offsets fail. Pagination metadata does not truncate its internal full rows; Phase 2 must slice only the public detail page, and Phase 3 must export the full matching rows.
+
+The internal result includes safe `employee`, `period`, `filters`, `generatedAt`, `summary`, `charts`, `currentBalance`, bounded `rows`, `pagination` and `availability`. Monthly request/status counts put each request once in the first month it overlaps within the selected period. Type usage is Approved working days, with two-decimal percentage shares and `null` shares when the denominator is zero. Current balance is today's unfiltered authoritative balance, not a historical period closing balance. Request/status/type filters apply to all other sections. A request can overlap only nonworking dates and count once while contributing zero Approved days.
+
+The Leave-owned `getLeaveReportSource({ actorId, employeeId, filters })` validates access and reads minimal identity, matching records and balance inputs in one read-only snapshot transaction. It uses the existing Employee model/account checks and Leave allocation/balance functions; no new Employee service/model or alternate balance is introduced. Source filters are normalized `from`/`to` with optional type/status, not pagination. At most 5,000 matching rows are returned; overflow fails with 413 and never truncates. No report write, SMTP or storage call occurs. Reasons, remarks, attachments, delivery data, snapshots and private employee fields never leave the source.
+
+Active employees access only their own report. Active Admin may inspect active/disabled employee history; disabled targets have `currentBalance: { status: 'unavailable', reason: 'employee_disabled', asOfDate, data: null }`. Missing joining dates use `joining_date_missing`; invalid/corrupt history requires reconciliation, and unexpected source failures propagate. Available balance uses `{ status: 'available', reason: null, asOfDate, data }`. Older fully covered request totals remain usable without snapshots; unverifiable partial Approved-day allocation returns 409. Ordinary monthly request/status counts do not require reconstructing working calendars.
+
+The existing public Leave list/date filters and shared service shapes remain unchanged. CSV generation/serialization, HTTP roles/mounting and final report download acceptance are still later phases; CSV must neutralize formula-like untrusted cells, export the whole matching set and use clear date/unit columns. It is not implemented by the Phase 1 builder.
 
 ### Shared fictional dataset for handoff
 

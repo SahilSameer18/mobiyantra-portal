@@ -153,6 +153,37 @@ const sharedLeaveRangeSchema = z.object({
   to: z.string().refine(isDateOnly),
 }).strict();
 
+export const LEAVE_REPORT_MAX_ROWS = 5000;
+
+const leaveReportScopeSchema = sharedLeaveRangeSchema.extend({
+  type: z.enum(['paid', 'permission']).optional(),
+  status: z.enum(['pending', 'approved', 'rejected', 'cancelled']).optional(),
+}).strict();
+
+export const parseLeaveReportScope = input => {
+  const result = leaveReportScopeSchema.safeParse(input);
+  if (!result.success) throw new AppError('Invalid Leave report filters', 400);
+  parseCalendarLeaveRange({ from: result.data.from, to: result.data.to }, { label: 'Report' });
+  return result.data;
+};
+
+const storedReportRequestSchema = z.object({
+  _id: z.string().regex(/^[a-f\d]{24}$/i),
+  type: z.enum(['paid', 'permission']),
+  status: z.enum(['pending', 'approved', 'rejected', 'cancelled']),
+  startDate: z.string().refine(isDateOnly),
+  endDate: z.string().refine(isDateOnly),
+  days: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  createdAt: z.date(),
+});
+
+export const validateLeaveReportRecord = leave => {
+  const result = storedReportRequestSchema.safeParse({ ...leave, _id: String(leave._id) });
+  if (!result.success || result.data.startDate > result.data.endDate) {
+    throw new AppError('Leave report records need reconciliation', 409);
+  }
+};
+
 export const parseSharedLeaveRange = (input) => {
   const result = sharedLeaveRangeSchema.safeParse(input);
   if (!result.success || result.data.from > result.data.to) {
@@ -161,12 +192,12 @@ export const parseSharedLeaveRange = (input) => {
   return result.data;
 };
 
-export const parseCalendarLeaveRange = (input) => {
+export const parseCalendarLeaveRange = (input, { label = 'Calendar' } = {}) => {
   const range = parseSharedLeaveRange(input);
   const span = (Date.parse(`${range.to}T00:00:00.000Z`)
     - Date.parse(`${range.from}T00:00:00.000Z`)) / 86400000 + 1;
   // Calendar expands individual dates; summaries/history do not need this bound.
-  if (span > 366) throw new AppError("Calendar range cannot exceed 366 days", 400);
+  if (span > 366) throw new AppError(`${label} range cannot exceed 366 days`, 400);
   return range;
 };
 
