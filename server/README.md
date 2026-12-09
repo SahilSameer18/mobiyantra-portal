@@ -527,6 +527,16 @@ Responses use `{ success, message, data }`, plus pagination for lists. Invalid i
 
 Shared interfaces and assignments are documented in `../docs/backend-contracts.md` and `../docs/backend-assignments.md`. The current root `.gitignore` does not exclude `docs/`; include intended handoff documents in a reviewed commit before teammates clone.
 
+## Calendar API — phases 1–2
+
+Two protected read routes are implemented: `GET /api/calendar` (current IST month, or paired inclusive `from`/`to`, max 366 dates) and `GET /api/calendar/overview` (actual IST today and the next 30 calendar dates; no query filters). Responses use the normal JSON envelope and `Cache-Control: no-store`.
+
+Month data contains `period`, `today` and all requested `days`. Each day includes safe employee names/types, `onLeaveCount`, holiday records and a boolean `officeClosed`. Overview contains a `today` day object and `upcoming: { from, to, employeeCount, days }`. Upcoming counts distinct people across the window; it does not count requests or imply attendance. Employees see active coworkers across companies; Admin can additionally see disabled employee history. No private Leave details are shared.
+
+The existing Employee/Leave/Holiday sources share a read-only snapshot transaction. Limits reject excessive audiences/requests/expanded dates/holidays/output with 413 rather than returning incomplete totals. See `../docs/backend-contracts.md` for the exact bounds. This adds no collection or package.
+
+Final development verification: 560 full-suite passes and 78 real Auth/MongoDB/HTTP checks, including approval/rejection refresh and a controlled real concurrent audience/holiday update proving consistent snapshots. Positive HTTP Today/Upcoming passed under a test-only clock. Nine preexisting business collections were preserved; only fresh fictional fixtures changed, with no SMTP/provider/worker/deletion. Newly queued fictional decision email work was terminally held failed to prevent later dispatch. Two preexisting approved records missing calendar evidence still make actual current-date Today/Upcoming return 409. Historical reconciliation, positive actual-date acceptance and deployment remain separate; these results do not imply readiness of that dataset.
+
 ## Common startup problems
 
 - **Invalid environment configuration:** check the setting names shown in the error and your `.env` values.
