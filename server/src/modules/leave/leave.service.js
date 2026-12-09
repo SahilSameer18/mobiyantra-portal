@@ -506,7 +506,7 @@ export const decideLeaveRequest = async ({ actorId, requestId, input }) => {
     // Lock the TARGET employee, so approvals, submission, and cancellation conflict/retry.
     const employee = await Employee.findOneAndUpdate(
       { _id: leave.employeeId }, { $inc: { __v: 1 } }, { returnDocument: "after", session },
-    ).select("role status joinDate department");
+    ).select("role status joinDate department email fullName");
     if (!employee || employee.role !== "employee" || employee.status !== "active") {
       throw new AppError("Leave decisions require an active employee account", 409);
     }
@@ -540,9 +540,16 @@ export const decideLeaveRequest = async ({ actorId, requestId, input }) => {
 
     // One conditional write records the decision. Balance reads count Approved records,
     // so no second balance counter/deduction is needed.
+    const decidedAt = new Date();
     const updated = await Leave.findOneAndUpdate(
       { _id: requestId, employeeId: leave.employeeId, status: "pending" },
-      { $set: { status: decision, decidedBy: actorId, decidedAt: new Date(), remark } },
+      { $set: {
+        status: decision, decidedBy: actorId, decidedAt, remark,
+        decisionEmail: {
+          status: 'queued', to: employee.email ?? null, fullName: employee.fullName ?? null,
+          attempts: 0, nextAttemptAt: decidedAt,
+        },
+      } },
       { returnDocument: "after", runValidators: true, session },
     ).select("status decidedBy decidedAt remark updatedAt").lean();
     if (!updated) throw new AppError("Only Pending leave requests can be decided", 409);

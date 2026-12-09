@@ -5,6 +5,7 @@ import { startAutoPunchOut } from "./src/modules/attendance/attendance.auto-punc
 import { startLoginStatusSync } from "./src/modules/auth/auth.login-status.js";
 import { initializeOrganizationOptions } from "./src/modules/organizations/organizations.service.js";
 import { Payslip } from "./src/modules/payslips/payslip.model.js";
+import { startLeaveDecisionEmailWorker } from "./src/modules/leave/leave-email.service.js";
 
 try {
   // The signup dropdowns must be ready before requests are accepted.
@@ -24,6 +25,7 @@ try {
   server.once("listening", () => {
     server.once("close", startLoginStatusSync());
     server.once("close", startAutoPunchOut());
+    server.once("close", startLeaveDecisionEmailWorker());
   });
 } catch {
   console.error("Server startup failed");

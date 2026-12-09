@@ -20,3 +20,16 @@ export const sendPasswordResetEmail = smtp && (async ({ to, resetUrl }) => {
     text: `Use this link within 15 minutes to reset your password:\n${resetUrl}\n\nIf you did not request this, you can ignore this email.`,
   });
 });
+
+export const sendLeaveDecisionEmail = smtp && (async ({ to, subject, text, html, messageId }) => {
+  const result = await smtp.sendMail({
+    from: { name: 'Mobiyantra Work Portal', address: env.SMTP_FROM },
+    to, subject, text, html, messageId,
+  });
+  if (!result.accepted?.some(address => address.toLowerCase() === to.toLowerCase())) {
+    const error = new Error('Leave email recipient was not accepted');
+    error.code = 'EENVELOPE';
+    error.responseCode = 550;
+    throw error;
+  }
+});

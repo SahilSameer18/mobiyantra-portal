@@ -30,7 +30,7 @@ Each module has one owner responsible for employee and Admin operations, validat
 
 ### Notification work happens last
 
-Attendance and Leave must work without the notification implementation. Teammate A completes Attendance and reminder eligibility; the lead completes Leave and its event inputs without importing a nonexistent notification service or adding production no-op alerts. The lead later adds the actual Notifications implementation and coordinates event calls with Teammate A and holiday events with Teammate B. Do not replay historical alerts automatically during this integration.
+Attendance and Leave must work without the general notification implementation. The user authorized implementing Leave approval/rejection email delivery early (9 December 2026): private embedded delivery work now commits with the decision, and the server's bounded SMTP worker sends it afterward. General portal alerts and other event integration remain later work; no nonexistent notification import or production no-op alert is used. Do not replay historical alerts automatically.
 
 Notifications remain unfinished until that integration and scheduled execution are verified. Attendance automatic punch-out belongs to A; the lead owns calculation-based Leave accrual, which currently needs no monthly-credit job; they are not delayed merely because alerts are implemented last.
 
@@ -646,7 +646,7 @@ Fixture-level success means the consumer matches the agreed shape. It is not pro
 - Paid Leave earns one day on joining and one on each following month's 1st, carries forward indefinitely, and permits Monday/Friday requests. Paid submissions must fit current balance; approval rechecks balance. Pending does not reserve balance.
 - Permission Leave is unlimited/unpaid, including Mondays and Fridays; Admin approval still applies.
 - Admin reviews leave. Employee company/department/designation changes are Admin-only after signup. The Admin employment-update API remains pending; employee profile edits accept personal fields only.
-- Leave approval sends an email to the employee after the approval is saved. Other planned operational alerts stay inside the portal. Password recovery is a separate delivery decision.
+- Both Leave approval and rejection queue email to the employee's registered address captured when the decision is saved. Sending is outside the transaction; failures never undo/repeat a decision. Email includes only permitted name/type/dates/days, decision time and optional Admin remark, not the private reason or attachments. HTML and plain text are provided. Atomic claims, safe bounded retries and held uncertain outcomes are implemented on the private Leave delivery record; older decisions are not replayed. The worker runs while the server is awake, and SMTP acceptance is not guaranteed inbox placement or exactly-once delivery. General portal alerts remain separate. Password recovery continues using the same SMTP configuration.
 - Payslips are Admin-uploaded PDFs; no payroll calculation engine.
 - Asset repair/return requests: pending -> approved/rejected; approved -> completed. Employee can cancel pending requests. Description required, photos optional, rejection reason required. Return stays assigned until Admin confirms receipt.
 

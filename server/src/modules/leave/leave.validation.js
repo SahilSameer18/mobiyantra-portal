@@ -91,6 +91,31 @@ export const parseLeaveDecision = (input) => {
   return { decision: result.data.decision, remark: result.data.remark || null };
 };
 
+const leaveDecisionEmailSchema = z.object({
+  to: z.email(),
+  fullName: z.string().trim().min(1).max(200).nullable(),
+  status: z.enum(['approved', 'rejected']),
+  type: z.enum(['paid', 'permission']),
+  startDate: z.string().refine(isDateOnly),
+  endDate: z.string().refine(isDateOnly),
+  days: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  decidedAt: z.date(),
+  remark: z.string().max(1000).nullable(),
+  portalUrl: z.url().refine(value => {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password
+      && url.pathname === '/' && !url.search && !url.hash;
+  }),
+}).strict();
+
+export const parseLeaveDecisionEmail = input => {
+  const result = leaveDecisionEmailSchema.safeParse(input);
+  if (!result.success || result.data.startDate > result.data.endDate) {
+    throw new AppError('Leave email details need reconciliation', 409);
+  }
+  return result.data;
+};
+
 export const parseLeaveUsageQuery = (input = {}) => {
   if (Object.values(input ?? {}).some((value) => typeof value !== "string")) {
     throw new AppError("Usage filters must be single text values", 400);

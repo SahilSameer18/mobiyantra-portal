@@ -18,6 +18,7 @@ const envSchema = z.object({
   SMTP_USER: z.string().min(1).optional(),
   SMTP_PASSWORD: z.string().min(1).optional(),
   SMTP_FROM: z.email().optional(),
+  LEAVE_EMAIL_ENABLED: z.enum(['true', 'false']).default('true').transform(value => value === 'true'),
   CLOUDINARY_CLOUD_NAME: z.preprocess(
     (value) => typeof value === 'string' ? value.trim() || undefined : value,
     z.string().regex(/^[a-zA-Z0-9_-]+$/).optional(),
