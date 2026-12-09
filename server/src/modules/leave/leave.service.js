@@ -1,15 +1,16 @@
 import mongoose from "mongoose";
 import { Employee } from "../employees/employee.model.js";
+import { listCalendarEmployees } from "../employees/employee.service.js";
 import { Leave } from "./leave.model.js";
 import {
   calculateLeaveBalance, calculateMonthlyUsage, createCalendarSnapshot,
-  assertUnchangedLeaveDates, countLeaveDaysInRange,
+  assertUnchangedLeaveDates, countLeaveDaysInRange, getLeaveDatesInRange,
 } from "./leave.calculations.js";
 import { AppError } from "../../utils/AppError.js";
 import { countWorkingDays } from "../../utils/workingDays.js";
 import {
   parseLeaveListQuery, parseLeaveRequest, parseLeaveUsageQuery, parseAdminLeaveListQuery,
-  parseLeaveDecision, parseSharedLeaveRange, parseSharedLeaveHistory,
+  parseLeaveDecision, parseSharedLeaveRange, parseSharedLeaveHistory, parseCalendarLeaveRange,
 } from "./leave.validation.js";
 import { isDateOnly } from "../../utils/dates.js";
 import { serializeLeaveAttachment } from './leave-attachment.service.js';
@@ -83,6 +84,34 @@ export const listEmployeeLeaveRequests = async ({ actorId, employeeId, ...input 
   const filters = parseSharedLeaveHistory(input);
   await authorizeLeaveHistory(actorId, employeeId);
   return listLeaveRequests(filters, employeeId, false, true);
+};
+
+// Internal Calendar source: authorized identities and Approved counted dates only.
+export const listCalendarLeave = async ({ viewerId, from, to }) => {
+  const range = parseCalendarLeaveRange({ from, to });
+  const employees = await listCalendarEmployees({ viewerId });
+  if (!employees.length) return [];
+  const identities = new Map(employees.map(employee => [employee._id, employee]));
+  const requests = await Leave.find({
+    employeeId: { $in: employees.map(employee => employee._id) },
+    status: "approved", startDate: { $lte: range.to }, endDate: { $gte: range.from },
+  }).select("employeeId type startDate endDate days +calendarSnapshot").lean();
+  const entries = [];
+  const seen = new Set();
+  for (const leave of requests) {
+    const employee = identities.get(String(leave.employeeId));
+    if (!employee) throw new AppError("Calendar employee scope needs reconciliation", 409);
+    if (!["paid", "permission"].includes(leave.type)) {
+      throw new AppError("Calendar Leave type needs reconciliation", 409);
+    }
+    for (const date of getLeaveDatesInRange({ leave, ...range })) {
+      const key = `${date}:${employee._id}`;
+      if (seen.has(key)) throw new AppError("Overlapping Approved Leave needs reconciliation", 409);
+      seen.add(key);
+      entries.push({ date, employee: { ...employee }, type: leave.type });
+    }
+  }
+  return entries.sort((a, b) => a.date.localeCompare(b.date) || a.employee._id.localeCompare(b.employee._id));
 };
 
 const getPaidUsedDays = async (employeeId, session) => {

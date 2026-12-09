@@ -136,6 +136,15 @@ export const parseSharedLeaveRange = (input) => {
   return result.data;
 };
 
+export const parseCalendarLeaveRange = (input) => {
+  const range = parseSharedLeaveRange(input);
+  const span = (Date.parse(`${range.to}T00:00:00.000Z`)
+    - Date.parse(`${range.from}T00:00:00.000Z`)) / 86400000 + 1;
+  // Calendar expands individual dates; summaries/history do not need this bound.
+  if (span > 366) throw new AppError("Calendar range cannot exceed 366 days", 400);
+  return range;
+};
+
 export const parseSharedLeaveHistory = (input) => {
   const result = sharedLeaveRangeSchema.extend({
     status: z.enum(["pending", "approved", "rejected", "cancelled"]).optional(),

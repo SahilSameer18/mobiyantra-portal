@@ -1,7 +1,7 @@
 import { AppError } from "../../utils/AppError.js";
 import { getTodayIST, isDateOnly } from "../../utils/dates.js";
-import { countWorkingDays } from "../../utils/workingDays.js";
-import { parseCalendarSnapshot } from "./leave.validation.js";
+import { countWorkingDays, isWorkingDay } from "../../utils/workingDays.js";
+import { parseCalendarSnapshot, parseCalendarLeaveRange } from "./leave.validation.js";
 
 export const createCalendarSnapshot = ({ departmentId, workingDays, officeClosedDates, startDate, endDate }) => {
   // Validate the source before normalizing it; malformed data must not become zero usage.
@@ -38,6 +38,23 @@ export const countLeaveDaysInRange = ({ leave, from, to }) => {
     throw new AppError("Historical Leave calendar is missing; reconcile partial-range usage", 409);
   }
   return countWorkingDays({ startDate, endDate, ...calendar });
+};
+
+export const getLeaveDatesInRange = ({ leave, from, to }) => {
+  parseCalendarLeaveRange({ from, to });
+  const calendar = getLeaveCalendar(leave);
+  if (leave.endDate < from || leave.startDate > to) return [];
+  if (!calendar) {
+    throw new AppError("Historical Leave calendar is missing; reconcile Calendar dates", 409);
+  }
+  const first = Date.parse(`${leave.startDate > from ? leave.startDate : from}T00:00:00.000Z`);
+  const last = Date.parse(`${leave.endDate < to ? leave.endDate : to}T00:00:00.000Z`);
+  const dates = [];
+  for (let instant = first; instant <= last; instant += 86400000) {
+    const date = new Date(instant).toISOString().slice(0, 10);
+    if (isWorkingDay({ date, ...calendar })) dates.push(date);
+  }
+  return dates;
 };
 
 export const assertUnchangedLeaveDates = (leave, currentCalendar) => {

@@ -45,3 +45,7 @@ export function validateRegistrationDecision(id, body) {
 export function validateProfileUpdate(body) {
   return validate(profileUpdate, body);
 }
+
+export function validateCalendarViewerId(viewerId) {
+  return validate(z.string().regex(objectIdPattern, 'Enter a valid viewer ID'), viewerId);
+}
