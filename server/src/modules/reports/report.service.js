@@ -2,8 +2,7 @@ import { parseReportQuery } from './report.validation.js';
 import { calculateReportStatistics } from './report.calculations.js';
 import { getLeaveReportSource } from '../leave/leave.service.js';
 
-// Internal foundation only. Phase 2 will expose safe page responses; Phase 3 maps
-// this same full, bounded result into CSV instead of exporting just a visible page.
+// Full internal foundation; CSV will use all bounded rows rather than a visible page.
 export const buildLeaveReport = async ({ actorId, employeeId, query = {} }, { now = new Date() } = {}) => {
   const { page, limit, ...filters } = parseReportQuery(query, { now });
   const source = await getLeaveReportSource({ actorId, employeeId, filters }, { now });
@@ -23,5 +22,32 @@ export const buildLeaveReport = async ({ actorId, employeeId, query = {} }, { no
       canExport: source.rows.length > 0,
       emptyReason: source.rows.length ? null : 'no_matching_requests',
     },
+  };
+};
+
+// Explicit public mapping prevents the full internal dataset from escaping in JSON.
+export const getLeaveReport = async input => {
+  const result = await buildLeaveReport(input);
+  const { page, limit } = result.pagination;
+  const offset = (page - 1) * limit;
+  return {
+    report: {
+      employee: result.employee,
+      period: result.period,
+      filters: result.filters,
+      generatedAt: result.generatedAt,
+      summary: result.summary,
+      charts: result.charts,
+      currentBalance: result.currentBalance,
+      requests: result.rows.slice(offset, offset + limit).map(row => ({
+        _id: row._id, type: row.type, status: row.status,
+        startDate: row.startDate, endDate: row.endDate,
+        requestWorkingDays: row.requestWorkingDays,
+        approvedWorkingDaysInPeriod: row.approvedWorkingDaysInPeriod,
+        appliedAt: row.appliedAt,
+      })),
+      availability: result.availability,
+    },
+    pagination: result.pagination,
   };
 };

@@ -449,6 +449,16 @@ Startup awaits `Payslip.init()` before listening; an initialization failure stop
 
 An HTTP failure after a mutation may have an uncertain outcome: reload Admin detail/list before repeating it. Committed/attached versions are retained, never cleanup candidates. The existing `file:recovery` CLI supports safe exact-ID inspection and full-private-read confirmation of uncertain uploads; confirmation does not publish a document. No automatic cleanup sweep or retention purge runs. Do not invoke live deletion while the keep-files instruction applies. No manual Postman repeat is required for accepted backend flows.
 
+## Reports — JSON APIs, Phase 2
+
+Reports are Leave-focused. `GET /api/reports/leave/me` lets an active employee read their own report; `GET /api/reports/leave/employees/:employeeId` lets an active Admin read one active/disabled employee's retained report. Both require real Auth cookies and return `Cache-Control: no-store`. Admin accounts cannot use employee-only `/me`. CSV downloads are not implemented until Reports Phase 3.
+
+Optional filters are inclusive `from`/`to` (both or neither, max 366 dates), `type=paid|permission`, `status=pending|approved|rejected|cancelled`, `page` (default 1) and `limit` (default 20, max 100). Without dates, the current IST calendar year is selected. Unknown/repeated/object filters and unsafe IDs/offsets fail. At most 5,000 matching requests are processed; overflow returns 413 rather than truncating.
+
+Success is `{ success: true, message: 'Leave report retrieved', data, pagination }`. `data` includes safe `employee`, resolved `period`/`filters`, `generatedAt`, `summary`, `charts`, `currentBalance`, paged `requests` and `availability`. Top-level pagination contains page/limit/total/totalPages. Summary/charts cover every match; only request details are paginated. The internal full `rows` array, reasons, remarks, files, calendars, email-delivery metadata and employee contacts are excluded. `canExport` expresses matching data eligibility, not a currently working download.
+
+Date filters select overlapping requests. Each request counts once in its first overlapping month. Approved Paid/Permission working days are clipped to the selected period; null percentages mean no Approved days. Current Paid balance is today's unfiltered result, not a historical closing balance. Disabled-target history remains available to Admin with an explicit unavailable-balance state. Unverifiable partial legacy dates return 409 requiring reconciliation; source failures are not disguised as empty success. Reads use a consistent source snapshot but later requests can see new decisions. No report record, frontend, email/provider action or background job is added.
+
 ## Leave attachments — integration Phase 2
 
 Real Auth cookies, current stored account permissions, no-store responses and trusted mutation Origin apply. Create the request with the existing JSON endpoint first; attachment upload is optional and separate. A failed file call does not undo that request. One PDF/JPG/JPEG/PNG, at most 5,242,880 bytes, is permitted. No query parameters or client-selected identity/key/URL is accepted.

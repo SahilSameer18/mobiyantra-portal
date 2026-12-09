@@ -362,7 +362,9 @@ const leaveBalance = {
 };
 ```
 
-Reports scope is confirmed as personal Leave plus active Admin reports for one selected employee, with CSV export; combined company/department, payroll and Attendance reporting are outside this version. Reports Phase 1 foundation is implemented (9 December 2026); all four proposed HTTP report/export routes remain unmounted until Phases 2–3.
+Reports scope is confirmed as personal Leave plus active Admin reports for one selected employee, with CSV export; combined company/department, payroll and Attendance reporting are outside this version. Reports Phase 1 foundation and Phase 2 JSON reads are implemented (9 December 2026). `GET /api/reports/leave/me` is employee-only; `GET /api/reports/leave/employees/:employeeId` is Admin-only. Both are mounted behind real Auth and `no-store`; CSV routes remain unimplemented until Phase 3.
+
+The public mapper `getLeaveReport({ actorId, employeeId, query })` reuses the internal builder and returns `{ report, pagination }`. Controllers send `{ success: true, message: 'Leave report retrieved', data: report, pagination }`. `report` explicitly contains permitted employee/period/filter/generatedAt/summary/chart/currentBalance/availability sections and a paginated `requests` array. It never returns the builder's full `rows` or a second nested pagination object. Full filtered totals and chart values are unchanged by the requested page. Out-of-range pages are empty without changing real matching counts or export eligibility. `canExport` is data eligibility only until the Phase 3 download routes exist.
 
 `buildLeaveReport({ actorId, employeeId, query = {} })` is implemented in `reports/report.service.js`. It defaults to the current IST calendar year, accepts inclusive `from`/`to` (both or neither, max 366 dates), optional supported `type`/`status`, and string query `page`/`limit` (defaults 1/20, max limit 100). Unknown fields, repeated/object inputs and unsafe offsets fail. Pagination metadata does not truncate its internal full rows; Phase 2 must slice only the public detail page, and Phase 3 must export the full matching rows.
 

@@ -13,6 +13,7 @@ import { leaveRouter } from './modules/leave/leave.routes.js';
 import { holidayRouter } from './modules/holidays/holiday.routes.js';
 import { assetRouter } from './modules/assets/asset.routes.js';
 import { payslipRouter } from './modules/payslips/payslip.routes.js';
+import { reportRouter } from './modules/reports/report.routes.js';
 
 const app = express();
 const apiRouter = express.Router();
@@ -42,6 +43,7 @@ apiRouter.use('/leave', noStore, authenticate, requireTrustedMutationOrigin, lea
 apiRouter.use('/holidays', noStore, authenticate, requireTrustedMutationOrigin, holidayRouter);
 apiRouter.use('/assets', noStore, authenticate, requireTrustedMutationOrigin, assetRouter);
 apiRouter.use('/payslips', noStore, authenticate, requireTrustedMutationOrigin, payslipRouter);
+apiRouter.use('/reports', noStore, authenticate, reportRouter);
 
 // A simple endpoint to check that the server is responding.
 apiRouter.get('/health', (req, res) => {
