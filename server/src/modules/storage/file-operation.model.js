@@ -8,6 +8,7 @@ const modulePurpose = {
   leave: "leaveAttachment",
   assets: "assetRequestPhoto",
   payslips: "payslip",
+  employees: "profilePhoto",
 };
 
 const payslipContextSchema = new mongoose.Schema(
@@ -43,7 +44,7 @@ const schema = new mongoose.Schema(
     },
     module: {
       type: String,
-      enum: ["leave", "assets", "payslips"],
+      enum: ["leave", "assets", "payslips", "employees"],
       required: true,
       immutable: true,
     },
@@ -52,7 +53,7 @@ const schema = new mongoose.Schema(
       required: true,
       immutable: true,
     },
-    // For Leave/Assets, employeeId is both actor and owner. For Payslips, actorId
+    // For self-service files, employeeId is both actor and owner. For Payslips, actorId
     // is the Admin uploader while employeeId is the employee recipient.
     actorId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -113,6 +114,17 @@ schema.pre("validate", function () {
       this.file?.sizeBytes > 2 * 1024 * 1024)
   ) {
     this.invalidate("file", "Invalid asset request photo");
+  }
+  if (this.module === "employees") {
+    if (String(this.requestId) !== String(this.employeeId)) {
+      this.invalidate("requestId", "Profile photo must belong to the same employee");
+    }
+    if (
+      !["image/jpeg", "image/png"].includes(this.file?.mimeType) ||
+      this.file?.sizeBytes > 2 * 1024 * 1024
+    ) {
+      this.invalidate("file", "Invalid employee profile photo");
+    }
   }
   if (this.module === "payslips") {
     if (
