@@ -57,7 +57,10 @@ function matches(record, filter) {
   return Object.entries(filter).every(([key, expected]) => {
     if (key === '$or') return expected.some((branch) => matches(record, branch));
     const actual = key.split('.').reduce((value, part) => value?.[part], record);
+    if (expected instanceof RegExp) return typeof actual === 'string' && expected.test(actual);
+    if (expected && Object.hasOwn(expected, '$in')) return expected.$in.some((value) => matches(record, { [key]: value }));
     if (expected && Object.hasOwn(expected, '$gt')) return actual > expected.$gt;
+    if (expected && Object.hasOwn(expected, '$lt')) return actual < expected.$lt;
     if (expected && Object.hasOwn(expected, '$lte')) return actual <= expected.$lte;
     if (expected && Object.hasOwn(expected, '$exists')) return (actual !== undefined) === expected.$exists;
     if (actual instanceof Types.ObjectId || expected instanceof Types.ObjectId) {
@@ -92,6 +95,8 @@ function query(records) {
       return this;
     },
     sort() { return this; },
+    skip(count) { records = records.slice(count); return this; },
+    limit(count) { records = records.slice(0, count); return this; },
     async lean() { return records; },
   };
 }
@@ -230,15 +235,20 @@ after(async () => {
   mock.restoreAll();
 });
 
-async function request(path, status, { method = 'GET', body, cookies = {}, requestOrigin } = {}) {
+function sendRequest(path, { method = 'GET', body, cookies = {}, requestOrigin } = {}) {
   const headers = {};
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const multipart = body instanceof FormData;
+  if (body !== undefined && !multipart) headers['Content-Type'] = 'application/json';
   if (Object.keys(cookies).length) headers.Cookie = Object.entries(cookies).map(([name, value]) => `${name}=${value}`).join('; ');
   if (requestOrigin) headers.Origin = requestOrigin;
 
-  const response = await fetch(baseUrl + path, { method, headers, body: JSON.stringify(body) });
+  return fetch(baseUrl + path, { method, headers, body: multipart ? body : JSON.stringify(body) });
+}
+
+async function request(path, status, options) {
+  const response = await sendRequest(path, options);
   const json = await response.json();
-  assert.equal(response.status, status, `${method} ${path}: ${JSON.stringify(json)}`);
+  assert.equal(response.status, status, `${options?.method ?? 'GET'} ${path}: ${JSON.stringify(json)}`);
   const setCookies = response.headers.getSetCookie();
   const responseCookies = Object.fromEntries(setCookies.map((cookie) => cookie.split(';', 1)[0].split('=')));
   return { json, cookies: responseCookies, setCookies };
@@ -250,5 +260,5 @@ function login(status, email = employeeEmail, suppliedPassword = password) {
 
 export {
   addEmployee, adminEmail, deliveries, employeeEmail, employees, first, login, matches,
-  organizationOptions, origin, password, query, request, sessions, signupBody,
+  organizationOptions, origin, password, query, request, sendRequest, sessions, signupBody,
 };
