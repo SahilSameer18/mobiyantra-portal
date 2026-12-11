@@ -241,21 +241,20 @@ const metadata = employee.profilePhoto ? {
 } : null;
 ```
 
-Do not pass subdocument `_id`/Mongoose bookkeeping to the reader/deleter. Keep profilePhoto private in normal employee serialization. Return only the agreed backend photo URL field or null; field/path suggestions below require A's confirmation. A missing photo does not trigger a storage call. Decide whether the actual file route returns 404 for no photo; list/detail responses can keep a null URL. Do not create a public provider URL fallback.
+Do not pass subdocument `_id`/Mongoose bookkeeping to the reader/deleter. Keep profilePhoto private in normal employee serialization. Return only the agreed backend photo URL field or null. The photo read route returns 404 without calling storage when there is no stored photo. Do not create a public provider URL fallback.
 
-| Suggested API only — not working endpoints | Proposed use |
+| Profile photo write API | Use |
 |---|---|
 | `PUT /api/employees/me/photo` | Initial upload or replace the caller's own picture |
 | `DELETE /api/employees/me/photo` | Remove the caller's own picture reference, then eligible cleanup |
-| `GET /api/employees/:id/photo` | Signed-in viewing through the authorized backend reader |
 
-Before implementing these, A confirms the route names, URL response field, missing/repeated-removal behavior and permitted own-account operations. Reference writes must match the exact expected prior reference (including null) and current account eligibility. Never overwrite another competing update or delete a still-current/uncertain candidate. A cleanup failure after a confirmed save remains an internal recovery item, not a false profile-save failure. Do not expose the test recipe's cleanupPending/cleanupRecorded details to employees.
+Profile photo reference writes match the previous key and the employee's current account eligibility. The shared journal records Employee uploads and fences cleanup in the same transaction as each reference change. A cleanup failure after a confirmed change remains an internal recovery item.
 
-The consuming module must provide a reliable retained cleanup/retry mechanism before rollout. The shared layer supplies deletion plus a tested recipe, not a durable queue or a working Employee service. Primary/authoritative outcome checks and actual MongoDB conflict/timeout behavior still need module integration verification. Payslip publication/replacement/deletion/retention rules remain separate.
+The existing recovery CLI can retry pending profile photo cleanup by operation ID. There is no automatic cleanup sweep. An isolated MongoDB replica-set check exercised upload, read, competing replacement and removal with simulated storage. Live Cloudinary and provider timeout verification remain separate.
 
 Check real login cookies and browser photo delivery using the actual frontend/API hostnames. Current Auth cookies use SameSite=Lax with `/api` path; a backend image URL alone does not establish successful credential delivery for unrelated hosting sites. Coordinate any Auth/cookie changes with A instead of silently changing middleware or exposing files publicly. No frontend or deployment changes are performed by this handoff.
 
-Once A implements its routes, cover real login/disabled/logout behavior, own-photo mutations, other-person mutation denial, signed-in cross-company viewing, exact limits, safe JSON/headers, failure/competing-update behavior and missing pictures. Document actual endpoints with 3–4 simple lines each in A's relevant guide/overview; keep suggested APIs above labelled unimplemented until then. Never import fixture identity/conditional-store helpers from tests into runtime code.
+The automated profile photo tests exercise real HTTP routes, cookies, multipart parsing and image validation with simulated database and storage calls.
 
 ### Final shared-storage review (Phase 8)
 
@@ -344,10 +343,21 @@ Session cookies use `SameSite=Lax` and add `Secure` in production. Deploy the fr
 
 ## My Profile
 
-- `GET /api/employees/me` returns the signed-in employee's profile, including organization labels as `{ _id, name }`, joining date, and `workMode: "office"`. The response uses `profilePhoto: null` until photo storage is available.
+- `GET /api/employees/me` returns the signed-in employee's profile, including organization labels as `{ _id, name }`, joining date, and `workMode: "office"`. `profilePhoto` is the authorized backend image URL or `null`.
 - `PATCH /api/employees/me` accepts any nonempty subset of `fullName`, `phone`, `dateOfBirth`, and `gender`. It returns the updated profile. Send a 10-digit phone string and a DOB in `YYYY-MM-DD` format. Employment/account fields, including department and designation, are rejected with 400; a rejected mixed request saves none of its fields.
+- `GET /api/employees/:id/photo` streams a stored JPG or PNG to any actively signed-in account. In Postman, log in at `POST /api/auth/login`, keep the session cookie, and use the target employee's `_id` in the URL. The request has no body. An employee without a stored picture returns `404`. The response uses `Cache-Control: no-store` and contains only image bytes on success.
+- `PUT /api/employees/me/photo` accepts one `file` field in `multipart/form-data`. Send a JPG or PNG up to 2 MB. The active employee can upload or replace only their own picture. The response includes `data.profilePhoto` with the authorized backend URL.
+- `DELETE /api/employees/me/photo` removes the active employee's own picture. Send an empty body. Success returns `data.profilePhoto: null`. Removing an absent picture returns `404`.
 
-Both routes use the active Employee session cookie. Company, department, designation and joining-date updates are Admin-only responsibilities; the separate Admin employment-update API remains pending. Signup option selection is unaffected. Employee personal-profile edits cannot change the schedule used by Leave calculations.
+Photo writes require transaction-capable MongoDB and configured private Cloudinary storage. In Postman, log in as a test employee, keep the login cookie, and select an image under **Body → form-data** with the key `file` and type **File** for each PUT request. Check the image with GET, then send DELETE with an empty body and confirm GET returns `404`.
+
+Profile self-service uses an active Employee session cookie. Company, department, designation and joining-date updates use the separate Admin employment route below.
+
+### Employee directory and employment
+
+- `GET /api/employees` uses session cookies. Employees see active employees of their own company. Admins can see active employees across companies. Pass optional `search` (name or designation), `department` (department ID), `page` (default `1`) and `limit` (default `20`, max `100`) in the URL. The response includes safe identity/organization fields, the authorized `profilePhoto` path or `null`, and `pagination`. Directory access does not disclose contact details, DOB, joining date or presence.
+- `PATCH /api/employees/:id/employment` requires an active Admin session. Send a JSON body with at least one of `company`, `department`, `designation` (active organization IDs) or `joinDate` (verified `YYYY-MM-DD`, no future dates). The target must be an active or disabled employee who has passed registration approval. Success returns the employee ID, current organization IDs, joining date and account status. An identical retry returns the current details.
+- Employment writes require transaction-capable MongoDB. Department and joining-date changes with pending or approved Leave return `409`. Existing Attendance blocks department changes and joining-date changes that would put an existing record before the new joining date. These checks prevent historical recalculation while the history policy is pending. A rejected mixed request applies none of its changes.
 
 ## Password recovery
 
@@ -393,7 +403,7 @@ To use them, log in at `POST /api/auth/login` and retain the `hrms_session` cook
 
 Automated integration tests use the main app, login-issued cookies and real JWT/session validation with simulated database calls. After the two merge-repair steps, the full suite passed 455 tests. Separate merged-backend acceptance on 7 December completed 103 real HTTP checks using actual Auth, MongoDB and Cloudinary in the existing `test` database. All expected statuses, persisted-state assertions and exact PDF/PNG comparisons passed. The merge conflict markers are resolved, employee self-profile fields are restricted, and the startup index-failure test now asserts that Payslip initialization is actually reached.
 
-Pending: employee directory and Admin employment updates, shared employee/Leave consumer services, dashboard, calendar, reports, notification/email workflows, profile-picture storage integration, historical Leave-calendar policy and actual provider-deletion acceptance. The implemented merged core flows passed development integration acceptance below; this does not mark unbuilt features or deployment complete. The user asked to keep live files and delegated the Postman-equivalent walkthrough to the agent. Production deployment remains separate.
+Pending: shared employee/Leave consumer services, dashboard, calendar, reports, notification/email workflows, historical Leave-calendar policy and actual provider-deletion acceptance. The implemented merged core flows passed development integration acceptance below; this does not mark unbuilt features or deployment complete. The user asked to keep live files and delegated the Postman-equivalent walkthrough to the agent. Production deployment remains separate.
 
 ### Merged-backend real acceptance — 7 December 2026
 

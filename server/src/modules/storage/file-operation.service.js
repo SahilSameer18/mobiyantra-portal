@@ -34,6 +34,7 @@ const moduleTargets = {
     purpose: "assetRequestPhoto",
   },
   payslips: { Model: Payslip, field: "versions", purpose: "payslip" },
+  employees: { Model: Employee, field: "profilePhoto", purpose: "profilePhoto" },
 };
 function target(module) {
   const entry = moduleTargets[module];
@@ -42,10 +43,10 @@ function target(module) {
 }
 async function requestFor(operation, session, { allowInitialPayslipMissing = false } = {}) {
   const { Model, field } = target(operation.module);
-  const request = await Model.findOne({
-    _id: operation.requestId,
-    employeeId: operation.employeeId,
-  })
+  const filter = operation.module === "employees"
+    ? { _id: operation.employeeId }
+    : { _id: operation.requestId, employeeId: operation.employeeId };
+  const request = await Model.findOne(filter)
     .select(`+${field}`)
     .session(session)
     .lean();
@@ -82,8 +83,12 @@ function references(operation, request) {
     return request.attachment ? [request.attachment] : [];
   if (operation.module === "payslips")
     return (request.versions ?? []).map((version) => version.file).filter(Boolean);
+  if (operation.module === "employees")
+    return request.profilePhoto ? [request.profilePhoto] : [];
   return request.photos ?? [];
 }
+
+const writableStatus = (module) => module === "employees" ? "active" : "pending";
 async function guardOwner(employeeId, session) {
   const employee = await Employee.findOneAndUpdate(
     { _id: employeeId, role: "employee", status: "active" },
@@ -172,6 +177,9 @@ export async function startFileUpload(
   ) {
     throw new AppError("Invalid employee or request ID", 400);
   }
+  if (module === "employees" && String(requestId) !== String(actorId)) {
+    throw new AppError("You can only upload your own profile photo", 403);
+  }
 
   const validated = await validateFile({ purpose, buffer }, { signal });
   const id = randomUUID();
@@ -253,7 +261,7 @@ export async function startFileUpload(
     await guardOwner(actorId, session);
     const identity = { module, requestId, employeeId: actorId };
     const request = await requestFor(identity, session);
-    if (request.status !== "pending") throw conflict();
+    if (request.status !== writableStatus(module)) throw conflict();
     expectedKeys = references(identity, request).map(
       (item) => item.storageKey,
     );
@@ -346,20 +354,22 @@ export async function confirmFileAttached({ id, actorId, session }) {
     (file) => file.storageKey === operation.file.storageKey,
   );
   if (
-    request.status !== "pending" ||
+    request.status !== writableStatus(operation.module) ||
     !file ||
     file.mimeType !== operation.file.mimeType ||
     file.sizeBytes !== operation.file.sizeBytes
   )
     throw conflict();
-  // Also serialize callers that omitted a parent write. Closing the request must conflict.
-  const { Model } = target(operation.module);
-  const touched = await Model.updateOne(
-    { _id: request._id, status: "pending" },
-    { $inc: { __v: 1 } },
-    { session },
-  );
-  if (touched.matchedCount !== 1) throw conflict();
+  // guardOwner already writes the parent for profile photos.
+  if (operation.module !== "employees") {
+    const { Model } = target(operation.module);
+    const touched = await Model.updateOne(
+      { _id: request._id, status: "pending" },
+      { $inc: { __v: 1 } },
+      { session },
+    );
+    if (touched.matchedCount !== 1) throw conflict();
+  }
   await transition(operation, ["ready"], "attached", session);
 }
 
@@ -406,7 +416,7 @@ export async function scheduleFileCleanup({ id, actorId, session }) {
     if (String(operation.employeeId) !== String(actorId))
       throw new AppError("File operation not found", 404);
     await guardOwner(actorId, session);
-    if (request.status !== "pending") throw conflict();
+    if (request.status !== writableStatus(operation.module)) throw conflict();
   }
   const { Model } = target(operation.module);
   const touched = await Model.updateOne(
