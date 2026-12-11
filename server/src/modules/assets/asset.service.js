@@ -20,6 +20,7 @@ import {
   parseAssetRequestCancellation,
   parseAssetRequestCompletion,
   parseAssignedAssetRequestInput,
+  parseAssetRecovery,
 } from "./asset.validation.js";
 import { AppError } from "../../utils/AppError.js";
 import { serializeRequestPhotos } from './asset-photo.service.js';
@@ -399,7 +400,7 @@ const ensureRequestIndexes = async () => {
   }
 };
 
-const requestFields = "employeeId type categoryId description status decidedBy decidedAt remark cancelledAt assetId assignmentId completedBy completedAt createdAt updatedAt +photos";
+const requestFields = "employeeId type categoryId description status decidedBy decidedAt remark cancelledAt recovery assetId assignmentId completedBy completedAt createdAt updatedAt +photos";
 const toRequestResponse = (request, category) => ({
   _id: request._id,
   employeeId: request.employeeId,
@@ -413,6 +414,11 @@ const toRequestResponse = (request, category) => ({
   decidedAt: request.decidedAt ?? null,
   remark: request.remark ?? null,
   cancelledAt: request.cancelledAt ?? null,
+  ...(request.recovery ? { recovery: {
+    receivedBy: request.recovery.receivedBy,
+    receivedAt: request.recovery.receivedAt,
+    reason: request.recovery.reason,
+  } } : {}),
   assetId: request.assetId ?? null,
   assignmentId: request.assignmentId ?? null,
   completedBy: request.completedBy ?? null,
@@ -595,6 +601,79 @@ export const completeAssetRequest = async ({ actorId, requestId, input }) => {
     if (error.code === 11000) throw new AppError("Asset already has an open assignment", 409);
     throw error;
   }
+};
+
+// Admin receipt may close an active or disabled holder's exact assignment.
+// Keep employee -> asset lock ordering shared with normal issue/return workflows.
+export const recoverAsset = async ({ actorId, assetId, input }) => {
+  await checkAccount(actorId, true);
+  if (!mongoose.isObjectIdOrHexString(assetId)) throw new AppError("Invalid asset ID", 400);
+  const { assignmentId, reason } = parseAssetRecovery(input);
+  await ensureAssignmentIndexes();
+  await ensureRequestIndexes();
+  return mongoose.connection.transaction(async session => {
+    const actor = await Employee.findOneAndUpdate(
+      { _id: actorId, role: "admin", status: "active" }, { $inc: { __v: 1 } },
+      { session, returnDocument: "after" },
+    ).select("_id").lean();
+    if (!actor) throw new AppError("Active Admin access is required", 403);
+    const asset = await Asset.findById(assetId).select(assetFields).session(session).lean();
+    if (!asset) throw new AppError("Asset not found", 404);
+    if (String(asset.currentAssignmentId) !== assignmentId.toLowerCase()) {
+      throw new AppError("Assignment changed or equipment was already received", 409);
+    }
+    const assignment = await AssetAssignment.findById(assignmentId)
+      .select("assetId employeeId returnedAt").session(session).lean();
+    if (!assignment || String(assignment.assetId) !== String(asset._id) || assignment.returnedAt != null) {
+      throw new AppError("Asset assignment records need reconciliation", 409);
+    }
+    const holder = await Employee.findOneAndUpdate(
+      { _id: assignment.employeeId }, { $inc: { __v: 1 } }, { session, returnDocument: "after" },
+    ).select("role status").lean();
+    if (!holder || holder.role !== "employee" || !["active", "disabled"].includes(holder.status)) {
+      throw new AppError("Equipment holder records need reconciliation", 409);
+    }
+    const now = new Date();
+    const released = await Asset.findOneAndUpdate(
+      { _id: assetId, currentAssignmentId: assignmentId }, { $set: { currentAssignmentId: null } },
+      { session, returnDocument: "after", runValidators: true },
+    ).select(assetFields).lean();
+    if (!released) throw new AppError("Assignment changed during receipt", 409);
+    const closed = await AssetAssignment.findOneAndUpdate(
+      { _id: assignmentId, assetId, employeeId: assignment.employeeId, returnedAt: null },
+      { $set: { returnedAt: now, returnedBy: actorId, returnMethod: "admin_recovery", returnReason: reason } },
+      { session, returnDocument: "after", runValidators: true },
+    ).select("_id").lean();
+    if (!closed) throw new AppError("Assignment changed during receipt", 409);
+    const requests = await AssetRequest.find({
+      assetId, assignmentId, type: { $in: ["repair", "return"] }, status: { $in: ["pending", "approved"] },
+    }).select(requestFields).limit(2).session(session).lean();
+    if (requests.length > 1 || requests.some(row => String(row.employeeId) !== String(assignment.employeeId))) {
+      throw new AppError("Open equipment requests need reconciliation", 409);
+    }
+    let affected = null;
+    if (requests.length) {
+      const request = requests[0];
+      // Recovery is the explicit exception: no fabricated earlier approval,
+      // and no loss of the original decision/remark on an Approved request.
+      affected = await AssetRequest.findOneAndUpdate({
+        _id: request._id, assetId, assignmentId, employeeId: assignment.employeeId, status: request.status,
+      }, { $set: {
+        recovery: { receivedBy: actorId, receivedAt: now, reason },
+        ...(request.type === "return"
+          ? { status: "completed", completedBy: actorId, completedAt: now }
+          : { status: "cancelled", cancelledAt: now }),
+      } }, { session, returnDocument: "after", runValidators: true }).select(requestFields).lean();
+      if (!affected) throw new AppError("Equipment request changed during receipt", 409);
+    }
+    const category = await AssetCategory.findById(asset.categoryId).select("name isActive").session(session).lean();
+    return {
+      asset: toAssetResponse(released, category),
+      receipt: { assignmentId: closed._id, employeeId: assignment.employeeId,
+        returnedBy: actorId, returnedAt: now, method: "admin_recovery", reason },
+      request: affected ? toRequestResponse(affected, category) : null,
+    };
+  });
 };
 
 const guardCurrentAssignment = async ({ assetId, employeeId, assignmentId, session }) => {

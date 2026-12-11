@@ -11,6 +11,7 @@ import {
   abandonFileUpload, confirmFileAttached, processFileCleanup, scheduleFileCleanup, startFileUpload,
 } from '../storage/file-operation.service.js';
 import { Employee } from './employee.model.js';
+import { validateCalendarViewerId } from './employee.validation.js';
 
 const pendingEmployee = { role: 'employee', status: 'pending' };
 const ownProfileFields = 'fullName email phone dateOfBirth gender joinDate company department designation role status profilePhoto';
@@ -212,4 +213,33 @@ export async function reviewRegistration(id, { decision, joinDate }) {
     throw new AppError('Registration is no longer pending', 409);
   }
   throw new AppError('Registration not found', 404);
+}
+
+// Internal Calendar identity source; current account state governs disclosure,
+// not historical employment membership or physical office attendance.
+export async function listCalendarEmployees({ viewerId }, { session, maxEmployees } = {}) {
+  validateCalendarViewerId(viewerId);
+  const viewerQuery = Employee.findById(viewerId).select('role status');
+  if (session) viewerQuery.session(session);
+  const viewer = await viewerQuery.lean();
+  if (!viewer) throw new AppError('Account not found', 404);
+  if (viewer.status !== 'active' || !['employee', 'admin'].includes(viewer.role)) {
+    throw new AppError('Calendar access is not allowed', 403);
+  }
+  const employeesQuery = Employee.find({
+    role: 'employee',
+    status: viewer.role === 'admin' ? { $in: ['active', 'disabled'] } : 'active',
+  }).select('_id fullName');
+  if (session) employeesQuery.session(session);
+  if (maxEmployees) employeesQuery.limit(maxEmployees + 1);
+  const employees = await employeesQuery.lean();
+  if (maxEmployees && employees.length > maxEmployees) {
+    throw new AppError('Calendar employee scope is too large', 413);
+  }
+  return employees.map(employee => {
+    if (typeof employee.fullName !== 'string' || !employee.fullName.trim()) {
+      throw new AppError('Calendar employee name needs reconciliation', 409);
+    }
+    return { _id: String(employee._id), fullName: employee.fullName };
+  });
 }

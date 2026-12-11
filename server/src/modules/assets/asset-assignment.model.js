@@ -7,6 +7,8 @@ const assignmentSchema = new mongoose.Schema({
   assignedAt: { type: Date, required: true, default: Date.now, immutable: true },
   returnedAt: { type: Date, default: null },
   returnedBy: { type: mongoose.Schema.Types.ObjectId, ref: "Employee", default: null },
+  returnMethod: { type: String, enum: ['admin_recovery'], default: null },
+  returnReason: { type: String, maxlength: 1000, default: null },
 }, { timestamps: true });
 
 // Closed assignments stay as history; at most one open assignment can exist per item.

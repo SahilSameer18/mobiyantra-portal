@@ -43,7 +43,7 @@ const ensureHolidayIndexes = async () => {
 
 // Internal calendar source. Callers enforce their own operation's permissions.
 // Return both closures and ordinary listings; consumers check officeClosed explicitly.
-export const listHolidays = async (query = {}) => {
+export const listHolidays = async (query = {}, { session, maxRows } = {}) => {
   const { from, to } = parseHolidayQuery(query);
   const filter = {};
   if (from || to) {
@@ -51,10 +51,15 @@ export const listHolidays = async (query = {}) => {
     if (from) filter.date.$gte = from;
     if (to) filter.date.$lte = to;
   }
-  const holidays = await Holiday.find(filter)
+  const holidaysQuery = Holiday.find(filter)
     .select("name date category officeClosed")
-    .sort({ date: 1, _id: 1 })
-    .lean();
+    .sort({ date: 1, _id: 1 });
+  if (session) holidaysQuery.session(session);
+  if (maxRows) holidaysQuery.limit(maxRows + 1);
+  const holidays = await holidaysQuery.lean();
+  if (maxRows && holidays.length > maxRows) {
+    throw new AppError('Too many Calendar holidays; select a shorter period', 413);
+  }
   return holidays.map(toHolidayResponse);
 };
 

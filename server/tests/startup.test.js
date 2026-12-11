@@ -12,6 +12,11 @@ function run(code) {
       PORT: '3000',
       MONGODB_URI: 'mongodb://127.0.0.1:27017/hrms_test',
       CLIENT_ORIGIN: 'http://localhost:5173',
+      LEAVE_EMAIL_ENABLED: 'true',
+      SMTP_HOST: 'smtp.example.test',
+      SMTP_FROM: 'no-reply@example.test',
+      SMTP_USER: 'fixture-user',
+      SMTP_PASSWORD: 'fixture-password',
     },
     encoding: 'utf8',
     timeout: 15000,
@@ -27,10 +32,12 @@ test('startup connects before listening and serves the health endpoint', () => {
     import { Attendance } from './src/modules/attendance/attendance.model.js';
     import { Employee } from './src/modules/employees/employee.model.js';
     import { Payslip } from './src/modules/payslips/payslip.model.js';
+    import { Leave } from './src/modules/leave/leave.model.js';
     import { Company, Department, Designation, OrganizationSeed } from './src/modules/organizations/organizations.model.js';
     let connected = false;
     let server;
     let attendanceChecks = 0;
+    let emailChecks = 0;
     let payslipIndexesReady = false;
     const initializedOptions = new Set();
     const seeds = new Set();
@@ -41,6 +48,13 @@ test('startup connects before listening and serves the health endpoint', () => {
       assert.equal(server.listening, true);
       attendanceChecks++;
     };
+    Leave.updateMany = async () => {
+      assert.equal(connected, true);
+      assert.equal(server.listening, true);
+      emailChecks++;
+      return { modifiedCount: 0 };
+    };
+    Leave.findOneAndUpdate = () => ({ select: () => ({ lean: async () => null }) });
     OrganizationSeed.exists = async ({ _id }) => seeds.has(_id);
     OrganizationSeed.updateOne = async ({ _id }) => seeds.add(_id);
     for (const model of [Company, Department, Designation]) {
@@ -72,6 +86,7 @@ test('startup connects before listening and serves the health endpoint', () => {
     assert.equal(response.status, 200);
     assert.equal((await response.json()).message, 'Server is running');
     assert.equal(attendanceChecks, 1);
+    assert.equal(emailChecks, 1);
     await new Promise((resolve) => {
       server.close(resolve);
       server.closeAllConnections();

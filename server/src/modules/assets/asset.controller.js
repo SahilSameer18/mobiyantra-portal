@@ -5,7 +5,7 @@ import {
   createAsset, listAssets, updateAsset,
   assignAsset, listOwnAssets,
   createAssetRequest, listOwnAssetRequests, listAssetRequests, cancelAssetRequest, decideAssetRequest, completeAssetRequest,
-  createAssignedAssetRequest,
+  createAssignedAssetRequest, recoverAsset,
 } from "./asset.service.js";
 
 function validatePhotoRequest(req, remove = false) {
@@ -81,6 +81,12 @@ export const editAsset = async (req, res) => {
 export const addAssignment = async (req, res) => {
   const asset = await assignAsset({ actorId: req.user.id, assetId: req.params.id, input: req.body });
   res.status(201).json({ success: true, message: "Asset assigned", data: asset });
+};
+
+export const receiveAsset = async (req, res) => {
+  if (Object.keys(req.query).length) throw new AppError('Recovery does not accept query filters', 400);
+  const data = await recoverAsset({ actorId: req.user.id, assetId: req.params.id, input: req.body });
+  res.json({ success: true, message: 'Equipment received', data });
 };
 
 export const getOwnAssets = async (req, res) => {

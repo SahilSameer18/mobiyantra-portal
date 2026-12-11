@@ -61,5 +61,6 @@ test('Leave declares the employee/history and Admin queue indexes', () => {
     { employeeId: 1, status: 1, startDate: 1, endDate: 1 },
     { employeeId: 1, createdAt: -1 },
     { status: 1, createdAt: -1 },
+    { 'decisionEmail.status': 1, 'decisionEmail.nextAttemptAt': 1 },
   ]);
 });

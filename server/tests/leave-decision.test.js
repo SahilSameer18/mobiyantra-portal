@@ -100,7 +100,10 @@ function setup(t, options = {}) {
       if (options.writeFailure) throw options.writeFailure;
       const isCancellation = update.$set.status === "cancelled";
       if (!isCancellation) {
-        assert.deepEqual(Object.keys(update.$set).sort(), ["status", "decidedBy", "decidedAt", "remark"].sort());
+        assert.deepEqual(Object.keys(update.$set).sort(), ["status", "decidedBy", "decidedAt", "remark", "decisionEmail"].sort());
+        assert.equal(update.$set.decisionEmail.status, 'queued');
+        assert.equal(update.$set.decisionEmail.attempts, 0);
+        assert.equal(update.$set.decisionEmail.nextAttemptAt, update.$set.decidedAt);
         assert.equal(update.$set.decidedBy, adminId);
         assert.ok(update.$set.decidedAt instanceof Date);
         await new Leave({ ...row, reason: "Example", ...update.$set }).validate();

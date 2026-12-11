@@ -91,6 +91,31 @@ export const parseLeaveDecision = (input) => {
   return { decision: result.data.decision, remark: result.data.remark || null };
 };
 
+const leaveDecisionEmailSchema = z.object({
+  to: z.email(),
+  fullName: z.string().trim().min(1).max(200).nullable(),
+  status: z.enum(['approved', 'rejected']),
+  type: z.enum(['paid', 'permission']),
+  startDate: z.string().refine(isDateOnly),
+  endDate: z.string().refine(isDateOnly),
+  days: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  decidedAt: z.date(),
+  remark: z.string().max(1000).nullable(),
+  portalUrl: z.url().refine(value => {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password
+      && url.pathname === '/' && !url.search && !url.hash;
+  }),
+}).strict();
+
+export const parseLeaveDecisionEmail = input => {
+  const result = leaveDecisionEmailSchema.safeParse(input);
+  if (!result.success || result.data.startDate > result.data.endDate) {
+    throw new AppError('Leave email details need reconciliation', 409);
+  }
+  return result.data;
+};
+
 export const parseLeaveUsageQuery = (input = {}) => {
   if (Object.values(input ?? {}).some((value) => typeof value !== "string")) {
     throw new AppError("Usage filters must be single text values", 400);
@@ -98,4 +123,94 @@ export const parseLeaveUsageQuery = (input = {}) => {
   const result = leaveUsageSchema.safeParse(input);
   if (!result.success) throw new AppError("Enter a valid usage year", 400);
   return result.data.year ?? Number(getTodayIST().slice(0, 4));
+};
+
+const calendarSnapshotSchema = z.object({
+  version: z.literal(1),
+  departmentId: z.string().regex(/^[a-f\d]{24}$/i),
+  workingDays: z.array(z.number().int().min(1).max(7)).min(1).max(7),
+  officeClosedDates: z.array(z.string().refine(isDateOnly)),
+  capturedAt: z.date(),
+}).strict();
+
+export const parseCalendarSnapshot = (snapshot, { startDate, endDate }) => {
+  const plain = snapshot?.toObject ? snapshot.toObject() : snapshot;
+  const result = calendarSnapshotSchema.safeParse(plain && {
+    ...plain, departmentId: String(plain.departmentId),
+  });
+  if (!result.success) throw new AppError("Leave calendar snapshot needs reconciliation", 409);
+  const data = result.data;
+  if (new Set(data.workingDays).size !== data.workingDays.length
+      || new Set(data.officeClosedDates).size !== data.officeClosedDates.length
+      || data.officeClosedDates.some(date => date < startDate || date > endDate)) {
+    throw new AppError("Leave calendar snapshot needs reconciliation", 409);
+  }
+  return data;
+};
+
+const sharedLeaveRangeSchema = z.object({
+  from: z.string().refine(isDateOnly),
+  to: z.string().refine(isDateOnly),
+}).strict();
+
+export const LEAVE_REPORT_MAX_ROWS = 5000;
+
+const leaveReportScopeSchema = sharedLeaveRangeSchema.extend({
+  type: z.enum(['paid', 'permission']).optional(),
+  status: z.enum(['pending', 'approved', 'rejected', 'cancelled']).optional(),
+}).strict();
+
+export const parseLeaveReportScope = input => {
+  const result = leaveReportScopeSchema.safeParse(input);
+  if (!result.success) throw new AppError('Invalid Leave report filters', 400);
+  parseCalendarLeaveRange({ from: result.data.from, to: result.data.to }, { label: 'Report' });
+  return result.data;
+};
+
+const storedReportRequestSchema = z.object({
+  _id: z.string().regex(/^[a-f\d]{24}$/i),
+  type: z.enum(['paid', 'permission']),
+  status: z.enum(['pending', 'approved', 'rejected', 'cancelled']),
+  startDate: z.string().refine(isDateOnly),
+  endDate: z.string().refine(isDateOnly),
+  days: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  createdAt: z.date(),
+});
+
+export const validateLeaveReportRecord = leave => {
+  const result = storedReportRequestSchema.safeParse({ ...leave, _id: String(leave._id) });
+  if (!result.success || result.data.startDate > result.data.endDate) {
+    throw new AppError('Leave report records need reconciliation', 409);
+  }
+};
+
+export const parseSharedLeaveRange = (input) => {
+  const result = sharedLeaveRangeSchema.safeParse(input);
+  if (!result.success || result.data.from > result.data.to) {
+    throw new AppError("Provide a valid inclusive Leave date range", 400);
+  }
+  return result.data;
+};
+
+export const parseCalendarLeaveRange = (input, { label = 'Calendar' } = {}) => {
+  const range = parseSharedLeaveRange(input);
+  const span = (Date.parse(`${range.to}T00:00:00.000Z`)
+    - Date.parse(`${range.from}T00:00:00.000Z`)) / 86400000 + 1;
+  // Calendar expands individual dates; summaries/history do not need this bound.
+  if (span > 366) throw new AppError(`${label} range cannot exceed 366 days`, 400);
+  return range;
+};
+
+export const parseSharedLeaveHistory = (input) => {
+  const result = sharedLeaveRangeSchema.extend({
+    status: z.enum(["pending", "approved", "rejected", "cancelled"]).optional(),
+    page: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).default(1),
+    limit: z.number().int().min(1).max(100).default(20),
+  }).strict().safeParse(input);
+  if (!result.success) throw new AppError("Invalid shared Leave history filters", 400);
+  parseSharedLeaveRange({ from: result.data.from, to: result.data.to });
+  if (!Number.isSafeInteger((result.data.page - 1) * result.data.limit)) {
+    throw new AppError("Requested page is too large", 400);
+  }
+  return result.data;
 };
