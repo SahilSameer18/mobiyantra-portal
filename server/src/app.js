@@ -15,6 +15,7 @@ import { assetRouter } from './modules/assets/asset.routes.js';
 import { payslipRouter } from './modules/payslips/payslip.routes.js';
 import { reportRouter } from './modules/reports/report.routes.js';
 import { calendarRouter } from './modules/calendar/calendar.routes.js';
+import { dashboardRouter } from './modules/dashboard/dashboard.routes.js';
 
 const app = express();
 const apiRouter = express.Router();
@@ -46,6 +47,7 @@ apiRouter.use('/assets', noStore, authenticate, requireTrustedMutationOrigin, as
 apiRouter.use('/payslips', noStore, authenticate, requireTrustedMutationOrigin, payslipRouter);
 apiRouter.use('/reports', noStore, authenticate, reportRouter);
 apiRouter.use('/calendar', noStore, authenticate, calendarRouter);
+apiRouter.use('/dashboard', noStore, authenticate, dashboardRouter);
 
 // A simple endpoint to check that the server is responding.
 apiRouter.get('/health', (req, res) => {

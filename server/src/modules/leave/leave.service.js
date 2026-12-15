@@ -234,6 +234,63 @@ const getPaidUsedDays = async (employeeId, session) => {
   }, 0);
 };
 
+// Internal Dashboard source: monthly approvals, all-time Pending and current balance.
+// The caller supplies its read-only snapshot and one captured office clock.
+export const getLeaveDashboardSource = async ({ employeeId }, { now, session }) => {
+  const employee = await authorizeLeaveHistory(employeeId, employeeId, { session, report: true });
+  const asOfDate = getTodayIST(now);
+  const from = `${asOfDate.slice(0, 7)}-01`;
+  const end = new Date(`${from}T00:00:00.000Z`);
+  end.setUTCMonth(end.getUTCMonth() + 1, 0);
+  const to = end.toISOString().slice(0, 10);
+  const approved = await Leave.find({ ...overlappingLeaveFilter(employeeId, { from, to }), status: 'approved' })
+    .select('type status startDate endDate days +calendarSnapshot').limit(5001).session(session).lean();
+  if (approved.length > 5000) throw new AppError('Too many monthly Leave requests; contact your administrator', 413);
+  let paidApprovedDays = 0;
+  for (const leave of approved) {
+    getLeaveCalendar(leave);
+    if (!['paid', 'permission'].includes(leave.type)) throw new AppError('Leave type needs reconciliation', 409);
+    if (leave.type === 'paid') paidApprovedDays += countLeaveDaysInRange({ leave, from, to });
+  }
+  if (!Number.isSafeInteger(paidApprovedDays)) throw new AppError('Leave totals need reconciliation', 409);
+  const pendingRequests = await Leave.countDocuments({ employeeId, status: 'pending' }).session(session);
+  const recent = await Leave.find({ employeeId }).select('type status startDate endDate days createdAt')
+    .sort({ createdAt: -1, _id: -1 }).limit(5).session(session).lean();
+  const recentRequests = recent.map(leave => {
+    validateLeaveReportRecord(leave);
+    return { _id: String(leave._id), type: leave.type, status: leave.status, startDate: leave.startDate,
+      endDate: leave.endDate, days: leave.days, createdAt: leave.createdAt.toISOString() };
+  });
+  let balance = { status: 'unavailable', reason: 'joining_date_missing', data: null };
+  if (employee.joinDate) {
+    if (!isDateOnly(employee.joinDate)) throw new AppError('Employee joining date needs reconciliation', 409);
+    const paidUsedDays = await getPaidUsedDays(employeeId, session);
+    balance = { status: 'available', reason: null,
+      data: calculateLeaveBalance({ joinDate: employee.joinDate, paidUsedDays, asOfDate }) };
+  }
+  return { month: { from, to, approvedRequests: approved.length, paidApprovedDays }, pendingRequests, balance, recentRequests };
+};
+
+// Own Approved dates only: Dashboard must not fetch or expose a coworker roster.
+export const listOwnApprovedLeaveDates = async ({ employeeId, from, to }, { session } = {}) => {
+  const range = parseCalendarLeaveRange({ from, to });
+  if ((Date.parse(to) - Date.parse(from)) / 86400000 >= 7) throw new AppError('Select one Dashboard week', 400);
+  await authorizeLeaveHistory(employeeId, employeeId, { session });
+  const rows = await Leave.find({ ...overlappingLeaveFilter(employeeId, range), status: 'approved' })
+    .select('type startDate endDate days +calendarSnapshot').limit(5001).session(session).lean();
+  if (rows.length > 5000) throw new AppError('Too many weekly Leave requests', 413);
+  const entries = [], seen = new Set();
+  for (const leave of rows) {
+    if (!['paid', 'permission'].includes(leave.type)) throw new AppError('Leave type needs reconciliation', 409);
+    for (const date of getLeaveDatesInRange({ leave, ...range })) {
+      if (seen.has(date)) throw new AppError('Overlapping Approved Leave needs reconciliation', 409);
+      seen.add(date);
+      entries.push({ date, requestId: String(leave._id), type: leave.type });
+    }
+  }
+  return entries.sort((a, b) => a.date.localeCompare(b.date));
+};
+
 // One authorized snapshot supplies reporting rows and today's unfiltered balance.
 // Public Leave reads keep their existing contracts; Reports never receives calendars.
 export const getLeaveReportSource = async (

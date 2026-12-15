@@ -401,6 +401,13 @@ tests/              Automated checks
 
 Import feature routers in `src/app.js` and mount them on `apiRouter`. The router adds the `/api` prefix. Define individual endpoints in their module's routes file.
 
+## Employee Dashboard
+
+- `GET /api/dashboard/me` requires an active employee session and accepts no query fields. Returns safe identity, current Paid balance, current-month overlapping Approved request count and Paid working days, all-time Pending count, latest five minimal requests, this week's plan and today's Attendance.
+- `GET /api/dashboard/me/week?date=YYYY-MM-DD` returns Monday-Sunday containing the optional date; omission selects this week. It includes own Approved counted Leave, the current department schedule and holidays/closures. Office is planned work, not physical presence.
+- Both responses are private/no-store. Invalid/unknown/repeated filters return 400; inconsistent history returns 409. Missing verified context is explicitly unavailable. Limits are 5,000 monthly/weekly request rows, 1,000 weekly holidays and 2 MiB JSON; excessive results return 413.
+- Internship reports `internship_not_verified` until verified data arrives. A read-only Employee/Department adapter avoids changes to teammate-owned files. Leave/context/holidays share a snapshot; Attendance uses its existing separate clock/read. Office-date drift returns 409 requesting refresh. Shared Attendance clock/session integration and real Dashboard acceptance remain pending.
+
 ## Current stage
 
 Implemented: health check, automatic organization lookup initialization, Admin organization maintenance, public signup, Admin registration approval with a verified joining date, own employee profile, active-account login, current session lookup, refresh, logout, password recovery, Attendance punch-in/out, history and correction APIs, eleven Leave APIs (eight core plus three attachments), four Holiday APIs, twenty Assets APIs (fifteen core, four request-photo and one Admin receipt), and eight Payslip APIs. Startup retains both the Payslip index initialization and the Attendance automatic punch-out job.
